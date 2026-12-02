@@ -897,26 +897,15 @@ def get_invalid_scene_settings(
         expected.pop("resolutionWidth", None)
         expected.pop("resolutionHeight", None)
 
-    def matches_patterns(patterns, value):
-        return not patterns or any(
-            re.search(pattern, value, flags=re.I) for pattern in patterns
-        )
-
-    skip_timeline_check = any(
-        matches_patterns(timeline_filter.get("tasks", []), task_name)
-        and matches_patterns(
-            timeline_filter.get("folder_paths", []), folder_path
-        )
-        for timeline_filter in plugin_settings["skip_timelines_check"]
-    )
-    if skip_timeline_check:
-        for key in (
-            "frameStart",
-            "frameEnd",
-            "frameStartHandle",
-            "frameEndHandle",
+    folder_name = folder_path.rsplit("/", 1)[-1]
+    if (
+        any(re.search(pattern, task_name)
+            for pattern in plugin_settings["skip_timelines_check"])
+        or any(re.search(pattern, folder_name)
+               for pattern in plugin_settings["frame_check_filter"])
         ):
-            expected.pop(key, None)
+        expected.pop("frameStart", None)
+        expected.pop("frameEnd", None)
 
     current = get_scene_settings()
 
