@@ -903,7 +903,7 @@ def get_invalid_scene_settings(
             for pattern in plugin_settings["skip_timelines_check"])
         or any(re.search(pattern, folder_name)
                for pattern in plugin_settings["frame_check_filter"])
-        ):
+    ):
         expected.pop("frameStart", None)
         expected.pop("frameEnd", None)
 
