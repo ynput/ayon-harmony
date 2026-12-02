@@ -8,6 +8,7 @@
  * @classdesc AyonHarmonyAPI encapsulate all AYON related functions.
  */
 var AyonHarmonyAPI = {};
+AyonHarmonyAPI.SCENE_METADATA_NAME = 'ayon';
 
 
 /**
@@ -16,14 +17,27 @@ var AyonHarmonyAPI = {};
  * @return {object} Scene metadata.
  */
 AyonHarmonyAPI.getSceneData = function() {
-    var metadata = scene.metadata('ayon');
+    var metadataName = AyonHarmonyAPI.SCENE_METADATA_NAME;
+    var metadata = scene.metadata(metadataName);
     if (!metadata) {
         // Backwards compatibility
-        metadata = scene.metadata('avalon');
+        metadataName = 'avalon';
+        metadata = scene.metadata(metadataName);
     }
 
     if (metadata){
-        return JSON.parse(metadata.value);
+        try {
+            var data = JSON.parse(metadata.value);
+            if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                throw new Error('Scene metadata must be a JSON object.');
+            }
+            return data;
+        } catch (error) {
+            return {
+                '__ayon_scene_metadata_error__': String(error),
+                'metadata_name': metadataName
+            };
+        }
     }else {
         return {};
     }
@@ -36,8 +50,28 @@ AyonHarmonyAPI.getSceneData = function() {
  * @param {object} metadata Object containing metadata.
  */
 AyonHarmonyAPI.setSceneData = function(metadata) {
+    var current = scene.metadata(AyonHarmonyAPI.SCENE_METADATA_NAME);
+    if (current) {
+        var invalid = false;
+        try {
+            var data = JSON.parse(current.value);
+            invalid = !data || typeof data !== 'object' || Array.isArray(data);
+        } catch (error) {
+            invalid = true;
+        }
+        if (invalid) {
+            // Preserve the original value before recovery writes new metadata.
+            scene.setMetadata({
+                'name': 'ayon_corrupted_metadata_' + new Date().getTime(),
+                'type': 'string',
+                'creator': 'AYON',
+                'version': '1.0',
+                'value': current.value
+            });
+        }
+    }
     scene.setMetadata({
-        'name'       : 'ayon',
+        'name'       : AyonHarmonyAPI.SCENE_METADATA_NAME,
         'type'       : 'string',
         'creator'    : 'AYON',
         'version'    : '1.0',

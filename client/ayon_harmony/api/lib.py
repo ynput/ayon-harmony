@@ -768,18 +768,49 @@ def show(tool_name):
     return "nothing"
 
 
+@lru_cache(maxsize=32)
+def _warn_invalid_scene_data(workfile_path, detail):
+    message = (
+        "AYON could not read the scene metadata in this Harmony workfile.\n"
+        "Publishing instances and loaded assets may be missing. "
+        "You can continue working, but save a copy of the workfile and "
+        "contact your pipeline support team before publishing.\n\n"
+        "If AYON writes new metadata, the original value is preserved "
+        "in an ayon_corrupted_metadata_ backup metadata entry.\n\n"
+        "Details: {}".format(detail)
+    )
+    log.warning("%s\nWorkfile: %s", message, workfile_path)
+    if not is_headless_mode_enabled():
+        ProcessContext.execute_in_main_thread(
+            lambda: QtWidgets.QMessageBox.warning(
+                None, "Invalid AYON scene metadata", message
+            )
+        )
+
+
 def get_scene_data():
+    """Return scene metadata as a dictionary, warning on invalid data."""
     try:
-        return send(
+        result = send(
             {
                 "function": "AyonHarmonyAPI.getSceneData"
             })["result"]
-    except json.decoder.JSONDecodeError:
-        # Means no scene metadata has been made before.
-        return {}
-    except KeyError:
-        # Means no existing scene metadata has been made.
-        return {}
+    except (json.decoder.JSONDecodeError, KeyError) as exc:
+        detail = "Invalid scene metadata response: {}".format(exc)
+    else:
+        if isinstance(result, dict):
+            error = result.get("__ayon_scene_metadata_error__")
+            if error is None:
+                return result
+            detail = "{} metadata: {}".format(
+                result.get("metadata_name", "ayon"), error
+            )
+        else:
+            detail = "Expected a metadata object, received {}: {}".format(
+                type(result).__name__, result
+            )
+    _warn_invalid_scene_data(ProcessContext.workfile_path, detail)
+    return {}
 
 
 def set_scene_data(data):
@@ -866,15 +897,26 @@ def get_invalid_scene_settings(
         expected.pop("resolutionWidth", None)
         expected.pop("resolutionHeight", None)
 
-    folder_name = folder_path.rsplit("/", 1)[-1]
-    if (
-        any(re.search(pattern, task_name)
-            for pattern in plugin_settings["skip_timelines_check"])
-        or any(re.search(pattern, folder_name)
-               for pattern in plugin_settings["frame_check_filter"])
-    ):
-        expected.pop("frameStart", None)
-        expected.pop("frameEnd", None)
+    def matches_patterns(patterns, value):
+        return not patterns or any(
+            re.search(pattern, value, flags=re.I) for pattern in patterns
+        )
+
+    skip_timeline_check = any(
+        matches_patterns(timeline_filter.get("tasks", []), task_name)
+        and matches_patterns(
+            timeline_filter.get("folder_paths", []), folder_path
+        )
+        for timeline_filter in plugin_settings["skip_timelines_check"]
+    )
+    if skip_timeline_check:
+        for key in (
+            "frameStart",
+            "frameEnd",
+            "frameStartHandle",
+            "frameEndHandle",
+        ):
+            expected.pop(key, None)
 
     current = get_scene_settings()
 
