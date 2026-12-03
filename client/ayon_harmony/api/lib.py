@@ -768,6 +768,22 @@ def show(tool_name):
     return "nothing"
 
 
+def show_warning_message(title, message):
+    """Show an AYON-styled warning on the main thread."""
+    if is_headless_mode_enabled():
+        return
+
+    def show():
+        dialog = QtWidgets.QMessageBox()
+        dialog.setStyleSheet(style.load_stylesheet())
+        dialog.setIcon(QtWidgets.QMessageBox.Warning)
+        dialog.setWindowTitle(title)
+        dialog.setText(message)
+        dialog.exec_()
+
+    ProcessContext.execute_in_main_thread(show)
+
+
 @lru_cache(maxsize=32)
 def _warn_invalid_scene_data(workfile_path, detail):
     message = (
@@ -780,16 +796,7 @@ def _warn_invalid_scene_data(workfile_path, detail):
         "Details: {}".format(detail)
     )
     log.warning("%s\nWorkfile: %s", message, workfile_path)
-    if not is_headless_mode_enabled():
-        def show_warning():
-            msg_box = QtWidgets.QMessageBox()
-            msg_box.setStyleSheet(style.load_stylesheet())
-            msg_box.setIcon(QtWidgets.QMessageBox.Warning)
-            msg_box.setWindowTitle("Invalid AYON scene metadata")
-            msg_box.setText(message)
-            msg_box.exec_()
-
-        ProcessContext.execute_in_main_thread(show_warning)
+    show_warning_message("Invalid AYON scene metadata", message)
 
 
 def get_scene_data():
