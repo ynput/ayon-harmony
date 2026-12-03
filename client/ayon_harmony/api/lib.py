@@ -983,14 +983,27 @@ def imprint(node_id, data, remove=False):
     set_scene_data(scene_data)
 
 
+class HarmonyRequestError(RuntimeError):
+    """Harmony request failed.
+
+    The message is shown inline by host error dialogs and contains the
+    called function, the Harmony error and the raw response.
+    """
+
+
 def send(request: dict) -> dict:
     """Public method for sending requests to Harmony."""
     response = ProcessContext.server.send(request)
     result = response.get("result")
-    error_prefix = "Error processing request"
-    if isinstance(result, str) and result.startswith(error_prefix):
-        raise RuntimeError(result)
-    return response
+    if not isinstance(result, str) or not result.startswith(
+        "Error processing request"
+    ):
+        return response
+
+    function = request.get("function", "unknown")
+    error = result.rsplit("Error:\n", 1)[-1].strip()
+    detail = result.replace("<", "‹")
+    raise HarmonyRequestError(f"{function} failed: {error}\n\n{detail}")
 
 
 def select_nodes(nodes):
