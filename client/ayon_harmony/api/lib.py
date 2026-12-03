@@ -983,9 +983,14 @@ def imprint(node_id, data, remove=False):
     set_scene_data(scene_data)
 
 
-def send(request):
+def send(request: dict) -> dict:
     """Public method for sending requests to Harmony."""
-    return ProcessContext.server.send(request)
+    response = ProcessContext.server.send(request)
+    result = response.get("result")
+    error_prefix = "Error processing request"
+    if isinstance(result, str) and result.startswith(error_prefix):
+        raise RuntimeError(result)
+    return response
 
 
 def select_nodes(nodes):
