@@ -192,14 +192,14 @@ TemplateLoader.prototype.loadContainer = function(args) {
             namesAtRetrieval.push(allBackdrops[r].title.text);
         }
 
-        var mainBackdropBaseName = this.parseBackdropName(mainBackdrop.title.text).baseName;
+        var mainBackdropBaseName = parseBackdropName(mainBackdrop.title.text).baseName;
 
         var usedNumbers = [];
         for (var n = 0; n < allBackdrops.length; n++) {
             if (allBackdrops[n] === mainBackdrop) {
                 continue;
             }
-            var parsed = this.parseBackdropName(allBackdrops[n].title.text);
+            var parsed = parseBackdropName(allBackdrops[n].title.text);
             if (parsed.baseName !== mainBackdropBaseName) {
                 continue;
             }
