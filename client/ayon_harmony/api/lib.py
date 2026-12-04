@@ -768,18 +768,60 @@ def show(tool_name):
     return "nothing"
 
 
+def show_warning_message(title, message):
+    """Show an AYON-styled warning on the main thread."""
+    if is_headless_mode_enabled():
+        return
+
+    def show():
+        dialog = QtWidgets.QMessageBox()
+        dialog.setStyleSheet(style.load_stylesheet())
+        dialog.setIcon(QtWidgets.QMessageBox.Warning)
+        dialog.setWindowTitle(title)
+        dialog.setText(message)
+        dialog.exec_()
+
+    ProcessContext.execute_in_main_thread(show)
+
+
+@lru_cache(maxsize=32)
+def _warn_invalid_scene_data(workfile_path, detail):
+    message = (
+        "AYON could not read the scene metadata in this Harmony workfile.\n"
+        "Publishing instances and loaded assets may be missing. "
+        "You can continue working, but save a copy of the workfile and "
+        "contact your pipeline support team before publishing.\n\n"
+        "If AYON writes new metadata, the original value is preserved "
+        "in an ayon_corrupted_metadata_ backup metadata entry.\n\n"
+        "Details: {}".format(detail)
+    )
+    log.warning("%s\nWorkfile: %s", message, workfile_path)
+    show_warning_message("Invalid AYON scene metadata", message)
+
+
 def get_scene_data():
+    """Return scene metadata as a dictionary, warning on invalid data."""
     try:
-        return send(
+        result = send(
             {
                 "function": "AyonHarmonyAPI.getSceneData"
             })["result"]
-    except json.decoder.JSONDecodeError:
-        # Means no scene metadata has been made before.
-        return {}
-    except KeyError:
-        # Means no existing scene metadata has been made.
-        return {}
+    except (json.decoder.JSONDecodeError, KeyError) as exc:
+        detail = "Invalid scene metadata response: {}".format(exc)
+    else:
+        if isinstance(result, dict):
+            error = result.get("__ayon_scene_metadata_error__")
+            if error is None:
+                return result
+            detail = "{} metadata: {}".format(
+                result.get("metadata_name", "ayon"), error
+            )
+        else:
+            detail = "Expected a metadata object, received {}: {}".format(
+                type(result).__name__, result
+            )
+    _warn_invalid_scene_data(ProcessContext.workfile_path, detail)
+    return {}
 
 
 def set_scene_data(data):
