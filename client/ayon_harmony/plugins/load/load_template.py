@@ -71,6 +71,7 @@ class TemplateLoader(harmony.BackdropBaseLoader):
                 "namespace": namespace,
                 "loader": str(self_name),
                 "representation": context["representation"]["id"],
+                "project_name": context["project"]["name"],
             }
         }
 

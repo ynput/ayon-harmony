@@ -136,7 +136,10 @@ class ImageSequenceLoader(load.LoaderPlugin):
                     "args": [node, path.as_posix()],
                 }
             )
-            harmony.imprint(node, {"representation": repre_entity["id"]})
+            harmony.imprint(node, {
+                "representation": repre_entity["id"],
+                "project_name": context["project"]["name"],
+            })
             return
 
         files = self._resolve_files_for_representation(path)
