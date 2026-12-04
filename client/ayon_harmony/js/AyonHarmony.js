@@ -920,8 +920,10 @@ AyonHarmony.substituteNode = function(nodePath, newNodePath) {
 AyonHarmony.collectNodePaths = function(paths, acc) {
     paths.forEach(function(p) {
         acc.push(p);
-        var subs = node.subNodes(p);
-        if (subs && subs.length > 0) {
+        var subs = $.scene.getNodeByPath(p).children.map(function(child) {
+            return child.path;
+        });
+        if (subs.length > 0) {
             AyonHarmony.collectNodePaths(subs, acc);
         }
     });
@@ -948,10 +950,10 @@ AyonHarmony.captureNodeTree = function(backdrop) {
             entries.push({
                 path: p,
                 name: oN.name,
-                parent: node.parentNode(p),
+                parent: oN.parent.path,
                 type: oN.type,
-                x: node.coordX(p),
-                y: node.coordY(p),
+                x: oN.x,
+                y: oN.y,
                 snapshot: AyonHarmony.getAttributeSnapshot(oN)
             });
         }
@@ -988,23 +990,24 @@ AyonHarmony.captureBackdropLinks = function(backdrop) {
     }
 
     // Input links
-    allNodes.forEach(function(n) {
-        for (var i = 0; i < node.numberOfInputPorts(n); i++) {
-            var inLink = node.srcNodeInfo(n, i);
+    allNodes.forEach(function(path) {
+        var oN = $.scene.getNodeByPath(path);
+        for (var i = 0; i < oN.inPorts; i++) {
+            var inLink = oN.getInLink(i);
             if (inLink == null) continue;
-            addLink(inLink.node, inLink.port, n, i);
+            addLink(inLink.outNode.path, inLink.outPort, path, i);
         }
     });
 
     // Output links
-    allNodes.forEach(function(n) {
-        for (var i = 0; i < node.numberOfOutputPorts(n); i++) {
-            for (var j = 0; j < node.numberOfOutputLinks(n, i); j++) {
-                var outLink = node.dstNodeInfo(n, i, j);
-                if (outLink == null) continue;
-                addLink(n, i, outLink.node, outLink.port);
-            }
-        }
+    allNodes.forEach(function(path) {
+        var oN = $.scene.getNodeByPath(path);
+        oN.getOutLinks().forEach(function(outLink) {
+            addLink(
+                path, outLink.outPort,
+                outLink.inNode.path, outLink.inPort
+            );
+        });
     });
 
     return links;
@@ -1038,9 +1041,11 @@ AyonHarmony.restoreNodeTree = function(entries, newPaths) {
 
     var pathMap = {};  // old path -> current path
     var used = {};     // current path already consumed by a match
+    var recreated = {};
 
     function typeMatches(path, type) {
-        return node.type(path) === type;
+        var oNode = $.scene.getNodeByPath(path);
+        return oNode != null && oNode.type === type;
     }
 
     // Find a freshly loaded node matching an old entry. Exact name first, then
@@ -1090,9 +1095,9 @@ AyonHarmony.restoreNodeTree = function(entries, newPaths) {
             // Only top-level nodes keep their captured position and name. The
             // inner structure of loaded node groups remains untouched.
             if (isTopLevel) {
-                if (node.coordX(matchPath) !== entry.x
-                    || node.coordY(matchPath) !== entry.y) {
-                    node.setCoord(matchPath, entry.x, entry.y);
+                if (oN.x !== entry.x || oN.y !== entry.y) {
+                    oN.x = entry.x;
+                    oN.y = entry.y;
                 }
                 // Restore the original name.
                 if (matchPath !== entry.path) {
@@ -1108,21 +1113,21 @@ AyonHarmony.restoreNodeTree = function(entries, newPaths) {
             return;
         }
 
-        // Missing node: only recreate user-added TOP-LEVEL nodes. The inner
-        // structure of loaded node groups must not be altered.
-        if (!isTopLevel || !$.scene.getNodeByPath(parentPath)) {
+        var parentNode = $.scene.getNodeByPath(parentPath);
+        if (!parentNode) {
             return;
         }
-        var createdPath = node.add(
-            parentPath, entry.name, entry.type, entry.x, entry.y, 0
+        if (!isTopLevel && !recreated[entry.parent]) {
+            return;
+        }
+        var createdNode = parentNode.addNode(
+            entry.type, entry.name, new $.oPoint(entry.x, entry.y, 0)
         );
-        node.setCoord(createdPath, entry.x, entry.y);
-        AyonHarmony.applyAttributeSnapshot(
-            $.scene.getNodeByPath(createdPath), entry.snapshot
-        );
-        existing[createdPath] = true;
-        used[createdPath] = true;
-        pathMap[entry.path] = createdPath;
+        AyonHarmony.applyAttributeSnapshot(createdNode, entry.snapshot);
+        existing[createdNode.path] = true;
+        used[createdNode.path] = true;
+        recreated[entry.path] = true;
+        pathMap[entry.path] = createdNode.path;
     });
 
     return pathMap;
@@ -1156,43 +1161,146 @@ AyonHarmony.restoreNodeLinks = function(links, pathMap) {
         }
     });
 
+    var mpoByGroup = {};
+    var mpoByOldPath = {};
+    Object.keys(pathMap).forEach(function(oldPath) {
+        var newNode = $.scene.getNodeByPath(pathMap[oldPath]);
+        if (!newNode || newNode.type !== "MULTIPORT_OUT") {
+            return;
+        }
+        var oldGroupPath = oldPath.substring(0, oldPath.lastIndexOf("/"));
+        var mpo = {oldPath: oldPath, newPath: newNode.path, node: newNode};
+        mpoByGroup[oldGroupPath] = mpo;
+        mpoByOldPath[oldPath] = mpo;
+    });
+
+    var oldMpoSources = {};
+    links.forEach(function(l) {
+        var mpo = mpoByOldPath[l.dstNode];
+        if (!mpo) {
+            return;
+        }
+        if (!oldMpoSources[mpo.oldPath]) {
+            oldMpoSources[mpo.oldPath] = {};
+        }
+        oldMpoSources[mpo.oldPath][l.dstPort] = {
+            src: l.srcNode, port: l.srcPort
+        };
+    });
+
+    var newMpoSources = {};
+    Object.keys(mpoByGroup).forEach(function(groupPath) {
+        var mpo = mpoByGroup[groupPath];
+        var sources = {};
+        for (var i = 0; i < mpo.node.inPorts; i++) {
+            var inLink = mpo.node.getInLink(i);
+            if (inLink) {
+                sources[inLink.outNode.path] = i;
+            }
+        }
+        newMpoSources[mpo.newPath] = sources;
+    });
+
     // Captured wiring, remapped to the current paths.
     var captured = {};
     links.forEach(function(l) {
         var src = pathMap[l.srcNode] || l.srcNode;
         var dst = pathMap[l.dstNode] || l.dstNode;
         captured[linkKey(src, l.srcPort, dst, l.dstPort)] = {
-            src: src, srcPort: l.srcPort, dst: dst, dstPort: l.dstPort
+            src: src,
+            srcPort: l.srcPort,
+            dst: dst,
+            dstPort: l.dstPort,
+            oldSrc: l.srcNode,
+            oldDst: l.dstNode
         };
     });
 
     // Remove links between preserved nodes that the captured tree did not have
     // (e.g. a representation link bypassing a node the user inserted).
-    Object.keys(preserved).forEach(function(dst) {
-        for (var i = 0; i < node.numberOfInputPorts(dst); i++) {
-            var current = node.srcNodeInfo(dst, i);
-            if (current == null || !preserved[current.node]) {
+    Object.keys(preserved).forEach(function(dstPath) {
+        var dstNode = $.scene.getNodeByPath(dstPath);
+        if (dstNode.type === "MULTIPORT_OUT") {
+            return;
+        }
+        for (var i = 0; i < dstNode.inPorts; i++) {
+            var inLink = dstNode.getInLink(i);
+            if (inLink == null || !preserved[inLink.outNode.path]) {
                 continue;
             }
-            if (!captured[linkKey(current.node, current.port, dst, i)]) {
-                node.unlink(dst, i);
+            if (!captured[linkKey(
+                inLink.outNode.path, inLink.outPort, dstPath, i
+            )]) {
+                dstNode.unlinkInPort(i);
                 i--;  // ports shift after unlink
             }
         }
     });
 
-    // Add captured links that are currently missing.
-    Object.keys(captured).forEach(function(k) {
-        var l = captured[k];
-        if (!$.scene.getNodeByPath(l.src) || !$.scene.getNodeByPath(l.dst)) {
+    links.forEach(function(l) {
+        var mpo = mpoByOldPath[l.dstNode];
+        if (!mpo) {
             return;
         }
-        var current = node.srcNodeInfo(l.dst, l.dstPort);
-        if (current != null && current.node === l.src
-            && current.port === l.srcPort) {
+        var srcNode = $.scene.getNodeByPath(pathMap[l.srcNode] || l.srcNode);
+        if (!srcNode || !mpo.node) {
+            return;
+        }
+        if (newMpoSources[mpo.newPath][srcNode.path] !== undefined) {
+            return;
+        }
+        var dstPort = l.dstPort;
+        var sources = newMpoSources[mpo.newPath];
+        Object.keys(sources).forEach(function(existingSource) {
+            if (sources[existingSource] >= dstPort) {
+                sources[existingSource]++;
+            }
+        });
+        srcNode.linkOutNode(mpo.node, l.srcPort, dstPort, true);
+        sources[srcNode.path] = dstPort;
+    });
+
+    Object.keys(captured).forEach(function(k) {
+        var l = captured[k];
+        if (mpoByOldPath[l.oldDst]) {
+            return;
+        }
+        var srcNode = $.scene.getNodeByPath(l.src);
+        var dstNode = $.scene.getNodeByPath(l.dst);
+        if (!srcNode || !dstNode) {
+            return;
+        }
+
+        var srcPort = l.srcPort;
+        var srcType = srcNode.type;
+        var groupMpo = mpoByGroup[l.oldSrc];
+        if (groupMpo && oldMpoSources[groupMpo.oldPath]) {
+            var oldSource = oldMpoSources[groupMpo.oldPath][l.srcPort];
+            if (oldSource) {
+                var newSource = pathMap[oldSource.src] || oldSource.src;
+                var newPort = newMpoSources[groupMpo.newPath][newSource];
+                if (newPort !== undefined) {
+                    srcPort = newPort;
+                    srcType = $.scene.getNodeByPath(newSource).type;
+                }
+            }
+        }
+
+        var inLink = dstNode.getInLink(l.dstPort);
+        if (inLink != null && inLink.outNode.path === l.src
+            && inLink.outPort === srcPort) {
             return;  // already wired
         }
-        node.link(l.src, l.srcPort, l.dst, l.dstPort);
+
+        if (srcNode.type === "GROUP" && srcNode.outPorts <= srcPort) {
+            srcNode.addOutPort(srcPort);
+        }
+        if (dstNode.type === "GROUP" && dstNode.inPorts <= l.dstPort) {
+            dstNode.addInPort(
+                l.dstPort, srcType === "PEG" ? "transform" : null
+            );
+        }
+        srcNode.linkOutNode(dstNode, srcPort, l.dstPort, false);
     });
 };
 
@@ -1587,11 +1695,9 @@ AyonHarmony.switchContainer = function(args) {
         var dy = oldPosition.y - newBackdrop.position.y;
         if (dx !== 0 || dy !== 0) {
             newTopNodes.forEach(function(nodePath) {
-                node.setCoord(
-                    nodePath,
-                    node.coordX(nodePath) + dx,
-                    node.coordY(nodePath) + dy
-                );
+                var oN = $.scene.getNodeByPath(nodePath);
+                oN.x = oN.x + dx;
+                oN.y = oN.y + dy;
             });
             var subBackdrops = AyonHarmony.getSubBackdrops(newBackdrop);
             var allBackdrops = Backdrop.backdrops("Top");
@@ -1656,8 +1762,9 @@ AyonHarmony.removeBackdrop = function(args) {
     if (removeContents){
         Backdrop.nodes(backdrop).forEach(function(n) {
             // Unlink node first to avoid default relinking
-            for (var i = 0; i < node.numberOfInputPorts(n); i++) {
-                node.unlink(n, i);
+            var oN = $.scene.getNodeByPath(n);
+            for (var i = 0; i < oN.inPorts; i++) {
+                oN.unlinkInPort(i);
             }
 
             AyonHarmony.deleteNode(n);
