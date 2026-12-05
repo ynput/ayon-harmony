@@ -46,6 +46,7 @@ from ayon_core.lib import (
     EnumDef,
     BoolDef,
     prepare_template_data,
+    MaterialSymbolsIcon,
 )
 from ayon_core.pipeline.create import (
     CreatedInstance,
@@ -120,7 +121,7 @@ class CreateRenderLayer(HarmonyRenderCreator):
     product_type = product_base_type
     product_base_type_filter = "renderLayer"
     identifier = "render.layer"
-    icon = "fa5.images"
+    icon = MaterialSymbolsIcon("photo_library")
 
     # Order to be executed before Render Pass creator
     order = 90
@@ -331,7 +332,7 @@ class CreateRenderPass(HarmonyRenderCreator):
     product_base_type_filter = "renderPass"
     identifier = "render.pass"
     label = "Render Pass"
-    icon = "fa5.image"
+    icon = MaterialSymbolsIcon("photo_library")
     description = "Mark selected Harmony layers as pass of Render Layer."
     detailed_description = RENDER_PASS_DETAILED_DESCRIPTIONS
 
@@ -633,6 +634,7 @@ class AutoDetectRendeLayersPasses(HarmonyCreator):
     product_type = product_base_type
     label = "Render Layer/Passes"
     identifier = "render.auto.detect.creator"
+    icon = MaterialSymbolsIcon("photo_library")
     # order = CreateRenderPass.order + 10
     description = "Create Render Layers and Render Passes based on scene setup"
     detailed_description = AUTODETECT_RENDER_DETAILED_DESCRIPTION

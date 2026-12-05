@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """Create render node."""
+from ayon_core.lib import MaterialSymbolsIcon
+
 import ayon_harmony.api as harmony
 from ayon_harmony.api.plugin import HarmonyRenderCreator
 
@@ -11,7 +13,7 @@ class CreateRender(HarmonyRenderCreator):
     label = "Render"
     product_base_type = "render"
     product_type = product_base_type
-    icon = "eye"
+    icon = MaterialSymbolsIcon("photo_library")
 
     node_type = "WRITE"
 
