@@ -86,7 +86,7 @@ class ExtractPalette(publish.Extractor):
             }
         )
 
-        if palette_type == "texture" | palette_type == "mixed":
+        if palette_type in ("texture", "mixed"):
             self.add_texture_representations(instance, palette_file)
 
     def parse_palette_entries(self, palette_path: str) -> str:
