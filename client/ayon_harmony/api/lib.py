@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
 """Utility functions used for AYON - Harmony integration."""
+
+from __future__ import annotations
+
 from pathlib import Path
 import platform
 import subprocess
 import threading
 import os
 import random
+import re
 import zipfile
 import sys
 import filecmp
@@ -28,6 +32,8 @@ from ayon_core.lib import (
     env_value_to_bool,
     register_event_callback,
 )
+from ayon_core.pipeline import get_current_project_name
+from ayon_core.settings import get_project_settings
 from ayon_core.tools.stdout_broker import StdOutBroker
 from ayon_core.tools.utils import host_tools
 from ayon_core import style
@@ -43,11 +49,15 @@ from .server import Server
 log = logging.getLogger(__name__)
 log.setLevel(logging.DEBUG)
 
+CURRENT_DIR = Path(__file__).parent.absolute()
+TEMP_WORKFILE_PATH = CURRENT_DIR / "temp.zip"
+
 
 class ProcessContext:
     server = None
     pid = None
     process = None
+    restarting = False
     application_path = None
     callback_queue = collections.deque()
     workfile_path = None
@@ -66,6 +76,8 @@ class ProcessContext:
         if cls.callback_queue:
             callback = cls.callback_queue.popleft()
             callback()
+        if cls.restarting:
+            return
         if cls.process is not None and cls.process.poll() is not None:
             log.info("Server has stopped, cleaning up")
             ProcessContext.stdout_broker.stop()
@@ -128,6 +140,25 @@ class _ZipFile(zipfile.ZipFile):
     _windows_illegal_name_trans_table = str.maketrans(
         _windows_illegal_characters,
         "_" * len(_windows_illegal_characters)
+    )
+
+
+def _is_macos_metadata_entry(name: str) -> bool:
+    """Check whether a zip entry or file name is macOS metadata junk.
+
+    Archives created by macOS Finder embed AppleDouble files (`__MACOSX/`
+    directory, `._`-prefixed files) and `.DS_Store` files.
+
+    Args:
+        name (str): The name of the zip entry or file.
+
+    Returns:
+        bool: True if the name is macOS metadata junk.
+    """
+    return (
+        name.startswith("__MACOSX/")
+        or Path(name).name.startswith("._")
+        or Path(name).name == ".DS_Store"
     )
 
 
@@ -280,8 +311,13 @@ def check_workfiles_tool():
         open_empty_workfile()
 
 
+def is_temp_workfile(filepath):
+    """Check if filepath points to the temporary scratch workfile."""
+    return Path(filepath) == TEMP_WORKFILE_PATH
+
+
 def open_empty_workfile():
-    zip_file = os.path.join(os.path.dirname(__file__), "temp.zip")
+    zip_file = TEMP_WORKFILE_PATH.as_posix()
     temp_path = get_local_harmony_path(zip_file)
     if os.path.exists(temp_path):
         log.info(f"removing existing {temp_path}")
@@ -396,6 +432,11 @@ def copy_with_progress(src, dst):
     log.info(f"Successfully copied {src} to {dst}")
 
 
+def get_harmony_settings():
+    project = get_current_project_name()
+    return get_project_settings(project).get("harmony")
+
+
 def unzip_scene_file(filepath: str, headless: bool = False) -> str:
     """Unzip a Harmony scene file and return the path to the .xstage file.
 
@@ -441,30 +482,41 @@ def unzip_scene_file(filepath: str, headless: bool = False) -> str:
             )
             unzip = False
         else:
-            # Local is newer or same timestamp - ask user
-            msg_box = QtWidgets.QMessageBox()
-            msg_box.setStyleSheet(style.load_stylesheet())
-            msg_box.setIcon(QtWidgets.QMessageBox.Question)
-            msg_box.setWindowTitle("Local cache of version exists")
-            msg_box.setText(
-                "A cached version of this scene exists that is newer or "
-                "with the same timestamp as the server version."
-            )
-            msg_box.setInformativeText(
-                "Do you want to use the local file or "
-                "re-cache from the server?"
-            )
-            msg_box.setStandardButtons(
-                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No
-            )
-            msg_box.setDefaultButton(QtWidgets.QMessageBox.Yes)
+            # Local is newer or same timestamp - ask user or defer to settings.
+            harmony_settings = get_harmony_settings()
+            use_default = False
+            cache_settings = harmony_settings.get("cache_default")
+            use_default = cache_settings.get("force_default")
+            default_opt = QtWidgets.QMessageBox.Yes
+            if cache_settings["cache_default_source"] == "server":
+                default_opt = QtWidgets.QMessageBox.No
 
-            msg_box.button(QtWidgets.QMessageBox.Yes).setText("Use Local")
-            msg_box.button(QtWidgets.QMessageBox.No).setText("From Server")
+            result = default_opt
 
-            msg_box.setModal(True)
+            if not use_default:
+                msg_box = QtWidgets.QMessageBox()
+                msg_box.setStyleSheet(style.load_stylesheet())
+                msg_box.setIcon(QtWidgets.QMessageBox.Question)
+                msg_box.setWindowTitle("Local cache of version exists")
+                msg_box.setText(
+                    "A cached version of this scene exists that is newer or "
+                    "with the same timestamp as the server version."
+                )
+                msg_box.setInformativeText(
+                    "Do you want to use the local file or "
+                    "re-cache from the server?"
+                )
+                msg_box.setStandardButtons(
+                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No
+                )
+                msg_box.setDefaultButton(QtWidgets.QMessageBox.Yes)
 
-            result = msg_box.exec_()
+                msg_box.button(QtWidgets.QMessageBox.Yes).setText("Use Local")
+                msg_box.button(QtWidgets.QMessageBox.No).setText("From Server")
+
+                msg_box.setModal(True)
+
+                result = msg_box.exec_()
 
             if result == QtWidgets.QMessageBox.No:
                 try:
@@ -481,7 +533,10 @@ def unzip_scene_file(filepath: str, headless: bool = False) -> str:
     if unzip:
         filepath = localize_file(filepath)
         with _ZipFile(filepath, "r") as zip_ref:
-            names = zip_ref.namelist()
+            names = [
+                name for name in zip_ref.namelist()
+                if not _is_macos_metadata_entry(name)
+            ]
             main_name = next(
                 Path(name).stem
                 for name in names
@@ -511,6 +566,8 @@ def unzip_scene_file(filepath: str, headless: bool = False) -> str:
                 return name
 
             for zip_info in zip_ref.infolist():
+                if _is_macos_metadata_entry(zip_info.filename):
+                    continue
                 if has_root_dir:
                     # Root-dir archives are handled by applying the same
                     # top-level file rename one level deeper and then
@@ -526,6 +583,9 @@ def unzip_scene_file(filepath: str, headless: bool = False) -> str:
                 zip_ref.extract(zip_info, extract_root)
         scene_path = next(local_scene_dir_path.glob("*.xstage"), None)
 
+        # Remove local zipfile after extaction
+        os.remove(filepath)
+
     if not scene_path:
         raise Exception("No xstage file was found.")
 
@@ -538,52 +598,61 @@ def launch_zip_file(filepath):
     Args:
         filepath (str): Path to file.
     """
-    # Close existing scene.
-    if ProcessContext.pid:
-        os.kill(ProcessContext.pid, signal.SIGTERM)
-
-    # Stop server.
-    if ProcessContext.server:
-        ProcessContext.server.stop()
-
-    # Launch AYON server.
-    ProcessContext.server = Server(ProcessContext.port)
-    ProcessContext.server.start()
-    # thread = threading.Thread(target=self.server.start)
-    # thread.daemon = True
-    # thread.start()
-
-    # Save workfile path for later.
-    ProcessContext.workfile_path = filepath
-
-    # Unzip the scene file and get the .xstage path
+    # Keep the process watchdog from quitting AYON while Harmony is
+    # intentionally killed to be relaunched with the new scene.
+    ProcessContext.restarting = True
     try:
-        scene_path = unzip_scene_file(filepath)
-    except Exception as e:
-        print(f"Error unzipping scene file: {e}")
-        ProcessContext.server.stop()
-        return
+        # Close existing scene.
+        if ProcessContext.pid:
+            os.kill(ProcessContext.pid, signal.SIGTERM)
 
-    print("Launching {}".format(scene_path))
-    # QUESTION Could we use 'run_detached_process' from 'ayon_core.lib'?
-    kwargs = {}
-    if (
-        platform.system().lower() == "windows"
-        and not is_using_ayon_console()
-    ):
-        kwargs.update({
-            "creationflags": subprocess.CREATE_NO_WINDOW,
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL
-        })
+        # Stop server.
+        if ProcessContext.server:
+            ProcessContext.server.stop()
 
-    process = subprocess.Popen(
-        [ProcessContext.application_path, scene_path],
-        **kwargs
-    )
-    ProcessContext.pid = process.pid
-    ProcessContext.process = process
-    ProcessContext.stdout_broker.host_connected()
+        # Launch AYON server.
+        ProcessContext.server = Server(ProcessContext.port)
+        ProcessContext.server.start()
+        # thread = threading.Thread(target=self.server.start)
+        # thread.daemon = True
+        # thread.start()
+
+        # Save workfile path for later.
+        ProcessContext.workfile_path = filepath
+
+        # Unzip the scene file and get the .xstage path
+        try:
+            scene_path = unzip_scene_file(
+                filepath,
+                headless=is_headless_mode_enabled()
+            )
+        except Exception as e:
+            print(f"Error unzipping scene file: {e}")
+            ProcessContext.server.stop()
+            return
+
+        print("Launching {}".format(scene_path))
+        # QUESTION Could we use 'run_detached_process' from 'ayon_core.lib'?
+        kwargs = {}
+        if (
+            platform.system().lower() == "windows"
+            and not is_using_ayon_console()
+        ):
+            kwargs.update({
+                "creationflags": subprocess.CREATE_NO_WINDOW,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL
+            })
+
+        process = subprocess.Popen(
+            [ProcessContext.application_path, scene_path],
+            **kwargs
+        )
+        ProcessContext.pid = process.pid
+        ProcessContext.process = process
+        ProcessContext.stdout_broker.host_connected()
+    finally:
+        ProcessContext.restarting = False
 
 
 def on_file_changed(path, threaded=True):
@@ -622,6 +691,8 @@ def zip_and_move(source, destination):
         for file in files:
             file_path = os.path.join(root, file)
             arcname = os.path.relpath(file_path, source)
+            if _is_macos_metadata_entry(arcname.replace(os.sep, "/")):
+                continue
             file_list.append((file_path, arcname))
 
     progress = QtWidgets.QProgressDialog(
@@ -697,18 +768,60 @@ def show(tool_name):
     return "nothing"
 
 
+def show_warning_message(title, message):
+    """Show an AYON-styled warning on the main thread."""
+    if is_headless_mode_enabled():
+        return
+
+    def show():
+        dialog = QtWidgets.QMessageBox()
+        dialog.setStyleSheet(style.load_stylesheet())
+        dialog.setIcon(QtWidgets.QMessageBox.Warning)
+        dialog.setWindowTitle(title)
+        dialog.setText(message)
+        dialog.exec_()
+
+    ProcessContext.execute_in_main_thread(show)
+
+
+@lru_cache(maxsize=32)
+def _warn_invalid_scene_data(workfile_path, detail):
+    message = (
+        "AYON could not read the scene metadata in this Harmony workfile.\n"
+        "Publishing instances and loaded assets may be missing. "
+        "You can continue working, but save a copy of the workfile and "
+        "contact your pipeline support team before publishing.\n\n"
+        "If AYON writes new metadata, the original value is preserved "
+        "in an ayon_corrupted_metadata_ backup metadata entry.\n\n"
+        "Details: {}".format(detail)
+    )
+    log.warning("%s\nWorkfile: %s", message, workfile_path)
+    show_warning_message("Invalid AYON scene metadata", message)
+
+
 def get_scene_data():
+    """Return scene metadata as a dictionary, warning on invalid data."""
     try:
-        return send(
+        result = send(
             {
                 "function": "AyonHarmonyAPI.getSceneData"
             })["result"]
-    except json.decoder.JSONDecodeError:
-        # Means no scene metadata has been made before.
-        return {}
-    except KeyError:
-        # Means no existing scene metadata has been made.
-        return {}
+    except (json.decoder.JSONDecodeError, KeyError) as exc:
+        detail = "Invalid scene metadata response: {}".format(exc)
+    else:
+        if isinstance(result, dict):
+            error = result.get("__ayon_scene_metadata_error__")
+            if error is None:
+                return result
+            detail = "{} metadata: {}".format(
+                result.get("metadata_name", "ayon"), error
+            )
+        else:
+            detail = "Expected a metadata object, received {}: {}".format(
+                type(result).__name__, result
+            )
+    _warn_invalid_scene_data(ProcessContext.workfile_path, detail)
+    return {}
 
 
 def set_scene_data(data):
@@ -724,6 +837,99 @@ def set_scene_data(data):
             "function": "AyonHarmonyAPI.setSceneData",
             "args": data
         })
+
+
+def get_expected_settings(settings: dict) -> dict:
+    """Compute scene settings expected in Harmony from task settings.
+
+    Harmony always starts at frame 1 and its frame range includes handles.
+
+    Args:
+        settings (dict): Task settings from the server.
+
+    Returns:
+        dict: Expected scene settings.
+
+    """
+    frames_count = settings["frameEnd"] - settings["frameStart"] + 1
+    return {
+        "fps": settings["fps"],
+        "frameStart": 1,
+        "frameEnd": (
+            frames_count + settings["handleStart"] + settings["handleEnd"]
+        ),
+        "resolutionWidth": settings["resolutionWidth"],
+        "resolutionHeight": settings["resolutionHeight"],
+    }
+
+
+def get_scene_settings() -> dict:
+    """Get current scene settings from Harmony.
+
+    Returns:
+        dict: fps, frame range and resolution of the current scene.
+
+    """
+    result = send(
+        {"function": "AyonHarmony.getSceneSettings", "args": []}
+    )["result"]
+    return {
+        "fps": result[3],
+        "frameStart": result[4],
+        "frameEnd": result[5],
+        "resolutionWidth": result[7],
+        "resolutionHeight": result[8],
+    }
+
+
+def get_invalid_scene_settings(
+    settings: dict, task_name: str, folder_path: str
+) -> dict:
+    """Get scene settings that differ from the task settings.
+
+    Settings that are not checked for the given context are ignored.
+
+    Args:
+        settings (dict): Task settings from the server.
+        task_name (str): Name of the current task.
+        folder_path (str): Path of the current folder.
+
+    Returns:
+        dict: Setting name mapped to a (expected, found) values tuple.
+
+    """
+    plugin_settings = (
+        get_harmony_settings()["publish"]["ValidateSceneSettings"]
+    )
+    expected = get_expected_settings(settings)
+
+    if any(re.search(pattern, task_name)
+           for pattern in plugin_settings["skip_resolution_check"]):
+        expected.pop("resolutionWidth", None)
+        expected.pop("resolutionHeight", None)
+
+    folder_name = folder_path.rsplit("/", 1)[-1]
+    if (
+        any(re.search(pattern, task_name)
+            for pattern in plugin_settings["skip_timelines_check"])
+        or any(re.search(pattern, folder_name)
+               for pattern in plugin_settings["frame_check_filter"])
+    ):
+        expected.pop("frameStart", None)
+        expected.pop("frameEnd", None)
+
+    current = get_scene_settings()
+
+    # handle case when fps uses only two decimal places
+    # 23.976023976023978 vs. 23.98
+    if isinstance(fps := current["fps"], float):
+        current["fps"] = float(f"{fps:.2f}")
+
+    return {
+        key: (value, current.get(key))
+        for key, value in expected.items()
+        if value != current.get(key)
+    }
 
 
 def read(node_id):
@@ -819,9 +1025,27 @@ def imprint(node_id, data, remove=False):
     set_scene_data(scene_data)
 
 
-def send(request):
+class HarmonyRequestError(RuntimeError):
+    """Harmony request failed.
+
+    The message is shown inline by host error dialogs and contains the
+    called function, the Harmony error and the raw response.
+    """
+
+
+def send(request: dict) -> dict:
     """Public method for sending requests to Harmony."""
-    return ProcessContext.server.send(request)
+    response = ProcessContext.server.send(request)
+    result = response.get("result")
+    if not isinstance(result, str) or not result.startswith(
+        "Error processing request"
+    ):
+        return response
+
+    function = request.get("function", "unknown")
+    error = result.rsplit("Error:\n", 1)[-1].strip()
+    detail = result.replace("<", "‹")
+    raise HarmonyRequestError(f"{function} failed: {error}\n\n{detail}")
 
 
 def select_nodes(nodes):

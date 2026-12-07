@@ -1,3 +1,5 @@
+from ayon_core.lib import MaterialSymbolsIcon
+
 from ayon_harmony.api import plugin
 
 import ayon_harmony.api as harmony
@@ -13,7 +15,7 @@ class CreateTemplate(plugin.HarmonyCreator):
     label = "Template"
     product_base_type = "harmony.template"
     product_type = product_base_type
-    icon = "cubes"
+    icon = MaterialSymbolsIcon("account_tree")
 
     def product_impl(self, name, instance_data: dict, pre_create_data: dict):
         args = [name, pre_create_data.get("use_selection")]

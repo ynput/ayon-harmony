@@ -1,11 +1,14 @@
 import os
 from pathlib import Path
 import logging
-
+import json
 from qtpy import QtWidgets
 
 from ayon_core import style
-from ayon_core.tools.utils.host_tools import show_scene_inventory
+from ayon_core.tools.utils.host_tools import (
+    show_scene_inventory,
+    show_workfiles,
+)
 import pyblish.api
 
 from ayon_core.lib import is_headless_mode_enabled, register_event_callback
@@ -25,6 +28,7 @@ from ayon_core.pipeline import (
 )
 from ayon_core.pipeline.load import get_outdated_containers
 from ayon_core.pipeline.context_tools import (
+    get_current_folder_entity,
     get_current_task_entity,
 )
 
@@ -33,7 +37,10 @@ import ayon_harmony.api as harmony
 
 from .lib import (
     ProcessContext,
+    get_expected_settings,
+    get_invalid_scene_settings,
     get_scene_data,
+    is_temp_workfile,
     set_scene_data,
 )
 from .workio import (
@@ -42,10 +49,10 @@ from .workio import (
     current_file,
     has_unsaved_changes,
     file_extensions,
-    work_root
 )
 
 log = logging.getLogger("ayon_harmony")
+
 
 PLUGINS_DIR = os.path.join(HARMONY_ADDON_ROOT, "plugins")
 PUBLISH_PATH = os.path.join(PLUGINS_DIR, "publish")
@@ -81,9 +88,6 @@ class HarmonyHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
     def save_workfile(self, filepath=None):
         return save_file(filepath)
 
-    def work_root(self, session):
-        return work_root(session)
-
     def get_current_workfile(self):
         return current_file()
 
@@ -112,9 +116,6 @@ def set_scene_settings(settings):
     Args:
         settings (dict): Scene settings.
 
-    Returns:
-        dict: Dictionary of settings to set.
-
     """
     harmony.send(
         {"function": "AyonHarmony.setSceneSettings", "args": settings})
@@ -127,76 +128,139 @@ def get_current_context_settings():
         dict[str, Any]: Scene data.
 
     """
-
-    task_entity = get_current_task_entity()
-    task_attributes = task_entity["attrib"]
-
-    fps = task_attributes.get("fps")
-    frame_start = task_attributes.get("frameStart")
-    frame_end = task_attributes.get("frameEnd")
-    handle_start = task_attributes.get("handleStart")
-    handle_end = task_attributes.get("handleEnd")
-    resolution_width = task_attributes.get("resolutionWidth")
-    resolution_height = task_attributes.get("resolutionHeight")
-
-    scene_data = {
-        "fps": fps,
-        "frameStart": frame_start,
-        "frameEnd": frame_end,
-        "handleStart": handle_start,
-        "handleEnd": handle_end,
-        "resolutionWidth": resolution_width,
-        "resolutionHeight": resolution_height
+    task_attributes = get_current_task_entity()["attrib"]
+    return {
+        "fps": task_attributes.get("fps"),
+        "frameStart": task_attributes.get("frameStart"),
+        "frameEnd": task_attributes.get("frameEnd"),
+        "handleStart": task_attributes.get("handleStart"),
+        "handleEnd": task_attributes.get("handleEnd"),
+        "resolutionWidth": task_attributes.get("resolutionWidth"),
+        "resolutionHeight": task_attributes.get("resolutionHeight"),
     }
-
-    return scene_data
 
 
 def ensure_scene_settings():
-    """Validate if Harmony scene has valid settings."""
+    """Apply current task settings to the current Harmony scene."""
     settings = get_current_context_settings()
-
-    invalid_settings = []
-    valid_settings = {}
-    for key, value in settings.items():
-        if value is None:
-            invalid_settings.append(key)
-        else:
-            valid_settings[key] = value
-
-    # Warn about missing attributes.
-    if invalid_settings:
-        msg = "Missing attributes:"
-        for item in invalid_settings:
-            msg += f"\n{item}"
-
-        harmony.send(
-            {"function": "AyonHarmony.message", "args": msg})
-
-    set_scene_settings(valid_settings)
-
-
-def prompt_outdated_containers():
-    """Show outdated containers warning with option to open Scene Inventory."""
-    # Don't show UI in headless mode
-    if is_headless_mode_enabled():
+    missing = [key for key, value in settings.items() if value is None]
+    if missing:
+        harmony.send({
+            "function": "AyonHarmony.message",
+            "args": "Missing attributes:\n" + "\n".join(missing),
+        })
         return
+
+    set_scene_settings(get_expected_settings(settings))
+
+
+def _prompt_simple_choice(
+    title, text, accept_label, reject_label, informative_text=None
+):
+    """Show a modal warning dialog with two choices.
+
+    Returns:
+        bool: True if the accept button was clicked, False otherwise
+            (including when skipped in headless mode).
+    """
+    if is_headless_mode_enabled():
+        return False
 
     msg_box = QtWidgets.QMessageBox()
     msg_box.setStyleSheet(style.load_stylesheet())
     msg_box.setIcon(QtWidgets.QMessageBox.Warning)
-    msg_box.setWindowTitle("Outdated Containers")
-    msg_box.setText("There are outdated containers in the scene.")
-    manage_button = msg_box.addButton(
-        "Manage", QtWidgets.QMessageBox.AcceptRole
+    msg_box.setWindowTitle(title)
+    msg_box.setText(text)
+    if informative_text:
+        msg_box.setInformativeText(informative_text)
+
+    accept_button = msg_box.addButton(
+        accept_label, QtWidgets.QMessageBox.AcceptRole
     )
-    msg_box.addButton("Dismiss", QtWidgets.QMessageBox.RejectRole)
-    msg_box.setDefaultButton(manage_button)
+    msg_box.addButton(reject_label, QtWidgets.QMessageBox.RejectRole)
+    msg_box.setDefaultButton(accept_button)
     msg_box.setModal(True)
     msg_box.exec_()
 
-    if msg_box.clickedButton() == manage_button:
+    return msg_box.clickedButton() == accept_button
+
+
+def prompt_outdated_containers():
+    """Show outdated containers warning with option to open Scene Inventory."""
+    if _prompt_simple_choice(
+        title="Outdated Containers",
+        text="There are outdated containers in the scene.",
+        accept_label="Manage",
+        reject_label="Dismiss",
+    ):
         show_scene_inventory()
+
+
+def prompt_new_workfile():
+    """Prompt user that they are working on the temporary workfile."""
+    if _prompt_simple_choice(
+        title="New Workfile",
+        text="You are working on a new, unsaved workfile.",
+        accept_label="Open Workfiles Window",
+        reject_label="Ignore",
+        informative_text=(
+            "Open the Workfiles window to save it, or continue working "
+            "on the temporary scene."
+        ),
+    ):
+        show_workfiles(save=True)
+
+
+def prompt_scene_settings(invalid_settings: dict) -> None:
+    """Ask whether to apply task scene settings to the scene.
+
+    Args:
+        invalid_settings (dict): Setting name mapped to (expected, found).
+
+    """
+    details = "\n".join(
+        f"{key} expected: {expected}  found: {found}"
+        for key, (expected, found) in invalid_settings.items()
+    )
+    if _prompt_simple_choice(
+        title="Scene Settings",
+        text="Scene settings differ from the task settings.",
+        accept_label="Apply Task Settings",
+        reject_label="Keep Current",
+        informative_text=details,
+    ):
+        ensure_scene_settings()
+
+
+def ensure_scene_settings_on_open() -> None:
+    """Apply or confirm scene settings when a scene is opened.
+
+    New scenes get the task settings applied automatically. Existing
+    workfiles show a dialog when their settings differ from the task.
+    """
+    invalid_settings = get_invalid_scene_settings(
+        get_current_context_settings(),
+        get_current_task_entity()["name"],
+        get_current_folder_entity()["path"],
+    )
+    if not invalid_settings:
+        return
+
+    if is_headless_mode_enabled():
+        details = "\n".join(
+            f"{key} expected: {expected}  found: {found}"
+            for key, (expected, found) in invalid_settings.items()
+        )
+        log.warning("Scene settings differ from task settings:\n%s", details)
+        return
+
+    if not current_file():
+        ensure_scene_settings()
+        return
+
+    ProcessContext.execute_in_main_thread(
+        lambda: prompt_scene_settings(invalid_settings)
+    )
 
 
 def check_inventory():
@@ -240,8 +304,11 @@ def application_launch(event):
     harmony.send({"script": script})
     inject_ayon_js()
 
-    # ensure_scene_settings()
+    ensure_scene_settings_on_open()
     check_inventory()
+
+    if is_temp_workfile(ProcessContext.workfile_path):
+        ProcessContext.execute_in_main_thread(prompt_new_workfile())
 
 
 def export_backdrop_as_template(backdrop, filepath):
@@ -278,15 +345,20 @@ def ls():
     """Yields containers from Harmony scene.
 
     Clean up scene data from orphaned containers.
+    Look for backdrop metadata and add them to scene data if not registered.
 
     Yields:
         dict: container
     """
+    resolve_duplicate_backdrops()
+
     scene_data = harmony.get_scene_data() or dict()
+
     containers_names = (
         harmony.get_all_top_names() | harmony.get_palettes_paths()
     )
-    cleaned_scene_data = False
+
+    updated_scene_data = False
     for entity_name, entity_data in scene_data.copy().items():
         if not is_container_data(entity_data):
             continue
@@ -294,16 +366,185 @@ def ls():
         # Filter orphaned containers
         if entity_name not in containers_names:
             del scene_data[entity_name]
-            cleaned_scene_data = True
+            updated_scene_data = True
+
+    for entity_name, entity_data in scene_data.items():
+        if is_container_data(entity_data):
+            clean_data = {k: v for k, v in entity_data.items()}
+            ensure_metadata_in_backdrop(entity_name, {entity_name: clean_data})
+
+    backdrop_metadata = read_metadata_from_backdrops()
+
+    for entity_name, entity_data in backdrop_metadata.items():
+        if entity_name not in scene_data:
+            updated_scene_data = True
+            scene_data[entity_name] = entity_data
+
+        # Single yield point
+    yielded_count = 0
+    for entity_name, entity_data in scene_data.items():
+        if not is_container_data(entity_data):
             continue
 
-        if not entity_data.get("objectName"):  # backward compatibility
+        if entity_name not in containers_names:
+            continue
+        if not entity_data.get("objectName"):
             entity_data["objectName"] = entity_data["name"]
+        yielded_count += 1
         yield entity_data
 
     # Update scene data if cleaned
-    if cleaned_scene_data:
+    if updated_scene_data:
         harmony.set_scene_data(scene_data)
+
+
+def read_metadata_from_backdrops() -> dict:
+    """Read metadata of templates from backdrop text fields.
+
+    Looks for backdrops containing the AYON metadata marker in their
+    description text, and parses the JSON metadata that follows it.
+
+    Returns:
+        dict: Dictionary with metadata.
+    """
+
+    func = """function readBackdropMetadata() {
+        var backdrops = Backdrop.backdrops("Top");
+        var results = [];
+        for (var i = 0; i < backdrops.length; i++) {
+            var desc = backdrops[i].description.text || "";
+            var marker = "<AYON_METADATA/>";
+            var markerIndex = desc.indexOf(marker);
+            if (markerIndex !== -1) {
+                var jsonStr = desc.substring(
+                    markerIndex + marker.length
+                ).trim();
+                results.push(jsonStr);
+            }
+        }
+        return results;
+    }
+    readBackdropMetadata"""
+
+    response = harmony.send({"function": func})
+
+    metadata_list = response["result"]
+
+    metadata_dict = {}
+    for i, entry in enumerate(metadata_list):
+        parsed = json.loads(entry)
+        metadata_dict |= parsed
+
+    return metadata_dict
+
+
+def ensure_metadata_in_backdrop(backdrop_name: str, metadata: dict):
+    """Ensure AYON metadata is stored in a backdrop's text field.
+
+    Looks for a backdrop matching the given name and checks if the
+    marker is already present in its description. If not, appends the
+    marker and the serialized metadata as JSON, separated by lines to
+    keep it hidden from animators.
+
+    Args:
+        backdrop_name (str): Name of backdrop to write metadata into.
+        metadata (dict): Metadata to store in the backdrop.
+    """
+
+    metadata_json = json.dumps(metadata).replace('"', '\\"')
+    separator = "\\n" * 100
+
+    harmony.send({"script": f"""
+    var backdrops = Backdrop.backdrops("Top");
+    for (var i = 0; i < backdrops.length; i++) {{
+        if (backdrops[i].title.text === "{backdrop_name}") {{
+            var currentText = backdrops[i].description.text || "";
+            var marker = "<AYON_METADATA/>";
+            var markerIndex = currentText.indexOf(marker);
+            if (markerIndex === -1) {{
+                backdrops[i].description.text = currentText +
+                    "{separator}" + marker + "\\n" + "{metadata_json}";
+                Backdrop.setBackdrops("Top", backdrops);
+                MessageLog.trace(
+                    "Metadata ensured in backdrop: " +
+                    backdrops[i].title.text
+                );
+            }}
+        }}
+    }}
+    """})
+
+
+def resolve_duplicate_backdrops() -> list:
+    """Rename backdrops sharing an identical exact name.
+
+    Returns:
+        list: List of [old_name, new_name] pairs, one per backdrop
+            that was renamed. Empty list if no duplicates were found.
+    """
+    function_name = (
+        "AyonHarmony.Loaders.TemplateLoader."
+        "resolveDuplicateBackdropTitles"
+    )
+    response = harmony.send(
+        {
+            "function": function_name,
+            "args": [],
+        }
+    )
+    renames = response["result"]
+
+    for old_name, new_name in renames:
+        _move_metadata_key(old_name, new_name)
+
+    return renames
+
+
+def _move_metadata_key(old_name: str, new_name: str):
+    """Move a backdrop's metadata entry from old_name to new_name key,
+    and update the "name"/"objectName" fields inside that entry to
+    match the new key.
+
+    Args:
+        old_name (str): Old name of backdrop.
+        new_name (str): New name after resolving duplicates.
+    """
+
+    harmony.send({"script": f"""
+    var backdrops = Backdrop.backdrops("Top");
+    for (var i = 0; i < backdrops.length; i++) {{
+        if (backdrops[i].title.text === "{new_name}") {{
+            var desc = backdrops[i].description.text || "";
+            var marker = "<AYON_METADATA/>";
+            var idx = desc.indexOf(marker);
+            if (idx !== -1) {{
+                var prefix = desc.substring(0, idx + marker.length);
+                try {{
+                    var metadata = JSON.parse(
+                        desc.substring(idx + marker.length).trim()
+                    );
+                    if (metadata["{old_name}"]) {{
+                        metadata["{new_name}"] = metadata["{old_name}"];
+                        delete metadata["{old_name}"];
+
+                        // Keep "name"/"objectName" in sync with the new
+                        // key, so they stop pointing at a stale/shared
+                        // value once this entry has been renamed.
+                        metadata["{new_name}"]["name"] = "{new_name}";
+                        if (metadata["{new_name}"]["objectName"]) {{
+                            metadata["{new_name}"]["objectName"] =
+                                "{new_name}";
+                        }}
+
+                        backdrops[i].description.text =
+                            prefix + "\\n" + JSON.stringify(metadata);
+                        Backdrop.setBackdrops("Top", backdrops);
+                    }}
+                }} catch (e) {{}}
+            }}
+        }}
+    }}
+    """})
 
 
 def containerise(name,
@@ -339,7 +580,8 @@ def containerise(name,
         "namespace": namespace,
         "loader": str(loader),
         "representation": context["representation"]["id"],
-        "nodes": nodes
+        "nodes": nodes,
+        "project_name": context["project"]["name"],
     }
 
     harmony.imprint(node, data)

@@ -21,6 +21,80 @@ var TemplateLoader = function() {};
 
 
 /**
+ * Parse a backdrop name into its base name and numeric suffix count.
+ * @function
+ * @param {string} name Backdrop title to parse.
+ * @return {object} Object with `baseName` (string) and `count` (number,
+ * 0 if no numeric suffix found).
+ * @example
+ * parseBackdropName("harmony_template_Main_3");
+ * // -> { baseName: "harmony_template_Main", count: 3 }
+ */
+function parseBackdropName(name) {
+    var lastIndex = name.lastIndexOf('_');
+    if (lastIndex === -1) {
+        return { baseName: name, count: 0 };
+    }
+    var base = name.substring(0, lastIndex);
+    var suffix = name.substring(lastIndex + 1);
+    var increment = parseInt(suffix, 10);
+    var isNumericSuffix = !isNaN(increment) && String(increment) === suffix.trim() && increment >= 1;
+    if (isNumericSuffix) {
+        return { baseName: base, count: increment };
+    }
+    return { baseName: name, count: 0 };
+}
+
+/**
+ * Rename backdrops sharing an identical title so each ends up unique.
+ * @function
+ * @return {Array<Array<string>>} List of [oldTitle, newTitle] pairs.
+ */
+TemplateLoader.prototype.resolveDuplicateBackdropTitles = function () {
+    var backdrops = Backdrop.backdrops("Top");
+
+    var namesAtStart = [];
+    for (var s = 0; s < backdrops.length; s++) {
+        namesAtStart.push(backdrops[s].title.text);
+    }
+
+    var usedNumbers = {};
+    for (var i = 0; i < backdrops.length; i++) {
+        var parsed = parseBackdropName(backdrops[i].title.text);
+        if (!usedNumbers[parsed.baseName]) usedNumbers[parsed.baseName] = {};
+        usedNumbers[parsed.baseName][parsed.count] = true;
+    }
+
+    var seen = {};
+    var renames = [];
+    for (var j = backdrops.length - 1; j >= 0; j--) {
+        var title = backdrops[j].title.text;
+        if (!seen[title]) { seen[title] = true; continue; }
+
+        var base = parseBackdropName(title).baseName;
+        if (!usedNumbers[base]) usedNumbers[base] = {};
+        var next = 1;
+        while (usedNumbers[base][next]) next++;
+        usedNumbers[base][next] = true;
+        var newName = base + "_" + next;
+        backdrops[j].title.text = newName;
+        renames.push([title, newName]);
+    }
+
+    if (renames.length > 0) {
+        Backdrop.setBackdrops("Top", backdrops);
+    }
+
+    var namesAtEnd = [];
+    for (var e = 0; e < backdrops.length; e++) {
+        namesAtEnd.push(backdrops[e].title.text);
+    }
+
+    return renames;
+};
+
+
+/**
  * Load template as container.
  * @function
  * @param {array} args Array of arguments.
@@ -40,28 +114,6 @@ TemplateLoader.prototype.loadContainer = function(args) {
 
     // Copy from template file
     MessageLog.trace("loadContainer:: ");
-
-    /**
-     * Parse a backdrop name into its base name and numeric suffix count.
-     * If the name ends with _N (N = positive integer), returns the base and N.
-     * Otherwise returns the full name as base with count 1.
-     * @param {string} name - The backdrop name to parse.
-     * @return {{baseName: string, count: number}}
-     */
-    function parseBackdropName(name) {
-        var lastIndex = name.lastIndexOf('_');
-        if (lastIndex === -1) {
-            return { baseName: name, count: 1 };
-        }
-        var base = name.substring(0, lastIndex);
-        var suffix = name.substring(lastIndex + 1);
-        var increment = parseInt(suffix, 10);
-        var isNumericSuffix = !isNaN(increment) && String(increment) === suffix.trim() && increment >= 1;
-        if (isNumericSuffix) {
-            return { baseName: base, count: increment };
-        }
-        return { baseName: name, count: 1 };
-    }
 
     var _copyOptions = copyPaste.getCurrentCreateOptions();
     var _tpl = copyPaste.copyFromTemplate(templatePath, 0, 999, _copyOptions);
@@ -134,27 +186,35 @@ TemplateLoader.prototype.loadContainer = function(args) {
             mainBackdrop.title.text = overrideName;
         }
 
-        // Count existing backdrops by base name
-        var backdropCounts = {};
-        for (var i = 0; i < allBackdrops.length; i++) {
-            var parsed = parseBackdropName(allBackdrops[i].title.text);
-            var baseName = parsed.baseName;
-            var count = parsed.count;
-
-            if (backdropCounts[baseName]) {
-                backdropCounts[baseName]++;
-            } else {
-                backdropCounts[baseName] = count;
-            }
+        // Log all container names at the moment of name retrieval
+        var namesAtRetrieval = [];
+        for (var r = 0; r < allBackdrops.length; r++) {
+            namesAtRetrieval.push(allBackdrops[r].title.text);
         }
 
-        // Increment count of backdrop with the same base name
-        var mainBackdropName = mainBackdrop.title.text;
-        var mainBackdropParsed = parseBackdropName(mainBackdropName);
-        var count = backdropCounts[mainBackdropParsed.baseName] !== undefined ? backdropCounts[mainBackdropParsed.baseName] : 1;
-        if (count > 1){
-            // count -1 to match imported nodes which start from _1
-            mainBackdropName = mainBackdropName + "_" + (count - 1);
+        var mainBackdropBaseName = parseBackdropName(mainBackdrop.title.text).baseName;
+
+        var usedNumbers = [];
+        for (var n = 0; n < allBackdrops.length; n++) {
+            if (allBackdrops[n] === mainBackdrop) {
+                continue;
+            }
+            var parsed = parseBackdropName(allBackdrops[n].title.text);
+            if (parsed.baseName !== mainBackdropBaseName) {
+                continue;
+            }
+            usedNumbers.push(parsed.count);
+        }
+
+        var mainBackdropName;
+        if (usedNumbers.indexOf(0) === -1) {
+            mainBackdropName = mainBackdropBaseName;
+        } else {
+            var nextSuffix = 1;
+            while (usedNumbers.indexOf(nextSuffix) !== -1) {
+                nextSuffix++;
+            }
+            mainBackdropName = mainBackdropBaseName + "_" + nextSuffix;
         }
 
         // Set name of main backdrop (always at index 0)
@@ -162,6 +222,11 @@ TemplateLoader.prototype.loadContainer = function(args) {
 
         // Update backdrops in scene
         Backdrop.setBackdrops("Top", allBackdrops);
+
+        var namesAtEnd = [];
+        for (var e = 0; e < allBackdrops.length; e++) {
+            namesAtEnd.push(allBackdrops[e].title.text);
+        }
     } catch (_err) {
         $.cancelUndo();
         throw _err;

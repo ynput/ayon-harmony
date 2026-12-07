@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """Creator plugin for creating workfiles."""
+from ayon_core.lib import MaterialSymbolsIcon
+
 from ayon_harmony.api.plugin import HarmonyAutoCreator
 
 
@@ -9,7 +11,7 @@ class CreateWorkfile(HarmonyAutoCreator):
     label = "Workfile"
     product_base_type = "workfile"
     product_type = product_base_type
-    icon = "fa5.file"
+    icon = MaterialSymbolsIcon("home_repair_service")
 
     default_variants = ["Main"]
     active_on_create = True
