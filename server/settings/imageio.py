@@ -25,9 +25,10 @@ class ImageIOFileRulesModel(BaseSettingsModel):
 
 class ImageIORemappingRulesModel(BaseSettingsModel):
     host_native_name: str = SettingsField(
+        "",
         title="Application native colorspace name"
     )
-    ocio_name: str = SettingsField(title="OCIO colorspace name")
+    ocio_name: str = SettingsField("", title="OCIO colorspace name")
 
 
 class HarmonyImageIOModel(BaseSettingsModel):
