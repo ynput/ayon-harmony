@@ -63,8 +63,8 @@ class CreateRenderLayerModel(BaseSettingsModel):
     enabled: bool = SettingsField(False)
     active_on_create: bool = SettingsField(True, title="Active by default")
     mark_for_review: bool = SettingsField(True, title="Review by default")
-    default_pass_name: str = SettingsField(title="Default beauty pass")
-    default_variant: str = SettingsField(title="Default variant")
+    default_pass_name: str = SettingsField("", title="Default beauty pass")
+    default_variant: str = SettingsField("", title="Default variant")
     default_variants: list[str] = SettingsField(
         default_factory=list, title="Default variants"
     )
@@ -81,7 +81,7 @@ class CreateRenderPassModel(BaseSettingsModel):
     enabled: bool = SettingsField(False)
     active_on_create: bool = SettingsField(True, title="Active by default")
     mark_for_review: bool = SettingsField(True, title="Review by default")
-    default_variant: str = SettingsField(title="Default variant")
+    default_variant: str = SettingsField("", title="Default variant")
     default_variants: list[str] = SettingsField(
         default_factory=list, title="Default variants"
     )
@@ -94,6 +94,7 @@ class CreateRenderPassModel(BaseSettingsModel):
         )
     )
     render_pass_template: str = SettingsField(
+        "",
         title="RenderPass name template")
     layer_idx_offset: int = SettingsField(
         10, title="Layer index Offset", ge=1
@@ -134,8 +135,9 @@ class AutoDetectCreateRenderModel(BaseSettingsModel):
     host 'harmony' and product types: ['renderLayer', 'renderPass']!
     """
 
-    enabled: bool = SettingsField()
+    enabled: bool = SettingsField(False)
     render_layer_variant_template: str = SettingsField(
+        "",
         title="Render layer variant template",
         description="Calculate variant for Render Layer"
     )
