@@ -335,7 +335,7 @@ class ExtractPalette(publish.Extractor):
                     + (i * swatch_h)
                     + swatch_pad_top
                     + (swatch_h / 4),
-                ),  # noqa: E501
+                ),
                 name,
                 "black",
                 font=label_font,
@@ -348,7 +348,7 @@ class ExtractPalette(publish.Extractor):
                     + (i * swatch_h)
                     + swatch_pad_top
                     + (swatch_h / 4),
-                ),  # noqa: E501
+                ),
                 str(rgba),
                 "black",
                 font=label_font,
