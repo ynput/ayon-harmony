@@ -117,6 +117,20 @@ class ExtractConvertToEXRModel(BaseSettingsModel):
     )
 
 
+class ExtractRenderModel(BaseSettingsModel):
+    """Render extraction settings."""
+
+    render_chunk_size: int = SettingsField(
+        0,
+        title="Render chunk size",
+        description=(
+            "Number of frames rendered per Harmony process. "
+            "0 renders the whole range in one process."
+        ),
+        ge=0,
+    )
+
+
 class HarmonyPublishPlugins(BaseSettingsModel):
 
     CollectPalettes: CollectPalettesPlugin = SettingsField(
@@ -142,6 +156,11 @@ class HarmonyPublishPlugins(BaseSettingsModel):
     ValidatePaletteLocation: ValidatePaletteLocationPlugin = SettingsField(
         title="Validate Palette Location",
         default_factory=ValidatePaletteLocationPlugin,
+    )
+
+    ExtractRender: ExtractRenderModel = SettingsField(
+        default_factory=ExtractRenderModel,
+        title="Extract Render",
     )
 
     ExtractConvertToEXR: ExtractConvertToEXRModel = SettingsField(

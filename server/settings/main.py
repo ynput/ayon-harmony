@@ -141,6 +141,9 @@ DEFAULT_HARMONY_SETTING = {
             "optional": True,
             "active": True
         },
+        "ExtractRender": {
+            "render_chunk_size": 0,
+        },
         "ExtractConvertToEXR": {
             "enabled": False,
             "replace_pngs": True,
