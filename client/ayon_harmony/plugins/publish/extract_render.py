@@ -1,7 +1,11 @@
+from __future__ import annotations
+
 import json
 import os
 import tempfile
+import time
 import subprocess
+from itertools import groupby
 from pathlib import Path
 
 import pyblish.api
@@ -43,6 +47,8 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
     settings_category = "harmony"
 
     render_chunk_size = 0
+    render_retry_count = 1
+    render_retry_budget = 1800
 
     @classmethod
     def apply_settings(cls, project_settings: dict) -> None:
@@ -59,6 +65,7 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
         # real value from timeline
         frame_start = int(instance.context.data["frameStartHandle"])
         frame_end = int(instance.context.data["frameEndHandle"])
+        expected_frames = set(range(frame_start, frame_end + 1))
         audio_path = instance.context.data.get("audioPath")
 
         if audio_path and os.path.exists(audio_path):
@@ -90,66 +97,140 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
             else [(frame_start, frame_end)]
         )
         for chunk_index, (chunk_start, chunk_end) in enumerate(chunks):
-            self.log.info(f"Rendering chunk {chunk_start}-{chunk_end}")
-            render_output = self._render(
-                application_path,
-                scene_path,
-                chunk_start,
-                chunk_end,
-                inline_script,
+            chunk_expected_frames = set(range(chunk_start, chunk_end + 1))
+            pending_ranges = [(chunk_start, chunk_end)]
+            retry_deadline = (
+                time.monotonic() + self.render_retry_budget
+                if self.render_retry_budget > 0
+                else None
             )
-            chunk_log = metadata_dir / f"render_chunk_{chunk_index:03d}.log"
-            chunk_log.write_text(render_output, encoding="utf-8")
+            chunk_missing_frames = set()
+            chunk_zero_byte_frames = set()
+            collection = None
 
-        # Collect rendered files.
-        self.log.debug(f"collecting from: {path}")
-        files = [
-            file.name
-            for file in Path(path).iterdir()
-            if file.is_file() and file.name.startswith(filename)
-        ]
-        if not files:
-            raise PublishError(
-                "No rendered files found, render failed."
-            )
+            for attempt in range(self.render_retry_count + 1):
+                self.log.info(
+                    f"Rendering chunk {chunk_start}-{chunk_end} "
+                    f"(attempt {attempt + 1}/{self.render_retry_count + 1})"
+                )
+                for range_index, (retry_start, retry_end) in enumerate(
+                    pending_ranges
+                ):
+                    render_output = self._render(
+                        application_path,
+                        scene_path,
+                        retry_start,
+                        retry_end,
+                        inline_script,
+                    )
+                    chunk_log = metadata_dir / (
+                        f"render_chunk_{chunk_index:03d}"
+                        f"_attempt_{attempt:02d}_{range_index:02d}.log"
+                    )
+                    chunk_log.write_text(render_output, encoding="utf-8")
 
-        self.log.debug(f"files there: {files}")
-        collections, remainder = clique.assemble(files, minimum_items=1)
-        if remainder:
-            member = instance.data["setMembers"][0]
-            raise KnownPublishError(
-                f"There should not be a remainder for {member}: {remainder}"
-            )
+                try:
+                    (
+                        collection,
+                        chunk_missing_frames,
+                        chunk_zero_byte_frames,
+                    ) = self._collect_render(
+                        Path(path),
+                        [file.name for file in Path(path).iterdir()],
+                        chunk_expected_frames,
+                        filename,
+                    )
+                except PublishError as exc:
+                    if attempt == self.render_retry_count:
+                        raise KnownPublishError(
+                            f"{filename}: chunk {chunk_start}-{chunk_end} "
+                            "produced no files."
+                        ) from exc
+                    self.log.warning(
+                        f"{exc} Retrying chunk {chunk_start}-{chunk_end}."
+                    )
+                    pending_ranges = [(chunk_start, chunk_end)]
+                    continue
 
-        thumbnail_source = os.path.join(path, list(collections[0])[0])
-        instance.data["thumbnailSource"] = thumbnail_source
-
-        # Select the main render collection:
-        # 1. Iterate collections in reverse order (prioritizes later outputs)
-        # 2. Choose first collection with multiple files
-        # 3. If none have multiple files, use the last collection
-        # This ensures thumbnails/previews don't override main renders
-        self.log.debug(f"available collections: {collections}")
-        if len(collections) > 1:
-            for col in reversed(collections):
-                if len(col.indexes) > 1:
-                    collection = col
+                if not chunk_missing_frames and not chunk_zero_byte_frames:
                     break
-            else:
-                # If no collection has more than 1 file, use the last one
-                collection = collections[-1]
-        else:
-            # If there is only one collection, use it
-            collection = collections[0]
-        if collection is None:
+
+                if attempt == self.render_retry_count or (
+                    retry_deadline is not None
+                    and time.monotonic() > retry_deadline
+                ):
+                    chunk_missing = ", ".join(
+                        str(first) if first == last else f"{first}-{last}"
+                        for first, last in self._frame_ranges(
+                            chunk_missing_frames
+                        )
+                    ) or "none"
+                    chunk_zero_byte = ", ".join(
+                        str(first) if first == last else f"{first}-{last}"
+                        for first, last in self._frame_ranges(
+                            chunk_zero_byte_frames
+                        )
+                    ) or "none"
+                    raise KnownPublishError(
+                        f"{filename}: chunk {chunk_start}-{chunk_end} missing "
+                        f"frames {chunk_missing}; zero-byte frames "
+                        f"{chunk_zero_byte}."
+                    )
+
+                for index in chunk_zero_byte_frames:
+                    frame_path = (
+                        Path(path)
+                        / f"{collection.head}{index:0{collection.padding}d}"
+                        f"{collection.tail}"
+                    )
+                    frame_path.unlink()
+                pending_ranges = self._frame_ranges(
+                    chunk_missing_frames | chunk_zero_byte_frames
+                )
+                chunk_missing = ", ".join(
+                    str(first) if first == last else f"{first}-{last}"
+                    for first, last in self._frame_ranges(
+                        chunk_missing_frames
+                    )
+                ) or "none"
+                chunk_zero_byte = ", ".join(
+                    str(first) if first == last else f"{first}-{last}"
+                    for first, last in self._frame_ranges(
+                        chunk_zero_byte_frames
+                    )
+                ) or "none"
+                self.log.warning(
+                    f"{filename}: chunk {chunk_start}-{chunk_end} missing "
+                    f"frames {chunk_missing}; zero-byte frames "
+                    f"{chunk_zero_byte}. Retrying."
+                )
+
+        collection, missing_frames, zero_byte_frames = self._collect_render(
+            Path(path),
+            [file.name for file in Path(path).iterdir()],
+            expected_frames,
+            filename,
+        )
+        if missing_frames or zero_byte_frames:
+            missing = ", ".join(
+                str(first) if first == last else f"{first}-{last}"
+                for first, last in self._frame_ranges(missing_frames)
+            ) or "none"
+            zero_byte = ", ".join(
+                str(first) if first == last else f"{first}-{last}"
+                for first, last in self._frame_ranges(zero_byte_frames)
+            ) or "none"
             raise KnownPublishError(
-                "Failed to find a collection with multiple files."
+                f"{filename}: missing frames {missing}; "
+                f"zero-byte frames {zero_byte}."
             )
 
-        self.log.debug(
-            f"Selected collection: {collection} "
-            f"with {len(collection.indexes)} files"
+        thumbnail_source = next(
+            str(Path(path) / collection_filename)
+            for collection_filename in collection
+            if (Path(path) / collection_filename).stat().st_size > 0
         )
+        instance.data["thumbnailSource"] = thumbnail_source
 
         # Generate representations
         extension = collection.tail[1:]
@@ -207,3 +288,53 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
                 output.append(text)
                 self.log.info(text)
         return "\n".join(output)
+
+    def _collect_render(
+        self,
+        path: Path,
+        files: list[str],
+        expected_frames: set[int],
+        prefix: str,
+    ) -> tuple[clique.Collection, set[int], set[int]]:
+        """Collect the render sequence and compare it to expected frames."""
+        files = [
+            file
+            for file in files
+            if (path / file).is_file() and file.startswith(prefix)
+        ]
+        if not files:
+            raise PublishError(f"No rendered files found for {prefix}.")
+        collections, remainder = clique.assemble(files, minimum_items=1)
+        if remainder:
+            raise KnownPublishError(
+                f"There should not be a remainder for {path}: {remainder}"
+            )
+
+        collection = max(
+            collections,
+            key=lambda col: len(set(col.indexes) & expected_frames),
+        )
+        rendered_frames = set(collection.indexes)
+        missing_frames = expected_frames - rendered_frames
+        zero_byte_frames = set()
+        for index in rendered_frames & expected_frames:
+            frame_path = (
+                path
+                / f"{collection.head}{index:0{collection.padding}d}"
+                f"{collection.tail}"
+            )
+            if frame_path.stat().st_size == 0:
+                zero_byte_frames.add(index)
+        return collection, missing_frames, zero_byte_frames
+
+    @staticmethod
+    def _frame_ranges(frames: set[int]) -> list[tuple[int, int]]:
+        """Group frame indexes into contiguous ranges."""
+        ranges = []
+        for _, group in groupby(
+            enumerate(sorted(frames)),
+            key=lambda item: item[1] - item[0],
+        ):
+            indexes = [frame for _, frame in group]
+            ranges.append((indexes[0], indexes[-1]))
+        return ranges
