@@ -51,9 +51,9 @@ class ValidateInstancePlugin(BaseSettingsModel):
 
 
 class ValidatePaletteLocationPlugin(BaseSettingsModel):
-    """Validate if palette location is inside  in the workfile."""
-    enabled: bool = False
-    optional: bool = SettingsField(False, title="Optional")
+    """Validate the palette dependencies stored in the scene."""
+    enabled: bool = SettingsField(True, title="Enabled")
+    optional: bool = SettingsField(True, title="Optional")
     active: bool = SettingsField(True, title="Active")
 
 

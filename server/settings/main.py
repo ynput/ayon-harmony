@@ -137,7 +137,7 @@ DEFAULT_HARMONY_SETTING = {
             "active": True
         },
         "ValidatePaletteLocation": {
-            "enabled": False,
+            "enabled": True,
             "optional": True,
             "active": True
         },
