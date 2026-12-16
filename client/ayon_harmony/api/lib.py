@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from datetime import timedelta
 import platform
 import subprocess
 import threading
@@ -174,6 +175,14 @@ def main(*subprocess_args):
     ProcessContext.stdout_broker.start()
     register_event_callback("application.close", _on_application_close)
     ProcessContext.qt_app = app
+
+    # Sweep stale local caches before the workfile is unzipped.
+    workfile = subprocess_args[-1]
+    cleanup_local_cache(
+        get_harmony_settings(),
+        workfile if Path(workfile).suffix == ".zip" else None,
+    )
+
     launch(*subprocess_args)
 
     loop_timer = QtCore.QTimer()
@@ -335,6 +344,54 @@ def get_local_harmony_path(filepath):
     basename = os.path.splitext(os.path.basename(filepath))[0]
     harmony_path = os.path.join(os.path.expanduser("~"), ".ayon", "harmony")
     return os.path.join(harmony_path, basename)
+
+
+def cleanup_local_cache(
+    harmony_settings: dict, current_workfile: Optional[str]
+):
+    """Remove local caches untouched for longer than the cleanup delay.
+
+    Args:
+        harmony_settings (dict): Harmony project settings.
+        current_workfile (Optional[str]): Workfile about to be opened. Its
+            cache is kept so it can be reused without pulling from the server.
+    """
+    cleanup_settings = harmony_settings["cache_default"]["cleanup"]
+    if not cleanup_settings["enabled"]:
+        return
+
+    cache_root = Path(os.path.expanduser("~"), ".ayon", "harmony")
+    if not cache_root.is_dir():
+        return
+
+    current_cache = (
+        Path(get_local_harmony_path(current_workfile))
+        if current_workfile
+        else None
+    )
+    cutoff = time.time() - timedelta(
+        days=cleanup_settings["delay_days"]
+    ).total_seconds()
+
+    for cache_dir in cache_root.iterdir():
+        if not cache_dir.is_dir() or cache_dir == current_cache:
+            continue
+
+        # Activity is the newest modification among the top-level entries.
+        last_activity = max(
+            (child.stat().st_mtime for child in cache_dir.iterdir()),
+            default=cache_dir.stat().st_mtime,
+        )
+        if last_activity >= cutoff:
+            continue
+
+        log.info(f"Removing stale local cache {cache_dir}")
+        try:
+            shutil.rmtree(cache_dir)
+        except OSError as error:
+            log.warning(
+                f"Cannot remove stale local cache {cache_dir}: {error}"
+            )
 
 
 def localize_file(filepath):
