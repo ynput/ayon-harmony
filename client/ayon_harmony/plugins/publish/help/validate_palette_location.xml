@@ -1,16 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <root>
 <error id="main">
-<title>Invalid palette location</title>
+<title>Invalid palette dependencies</title>
 <description>
-## Palette stored in an invalid location
+This scene can't be published until the palette problems below are fixed.
 
-Palette '{palette_name}' is located in '{palette_location}', which is not allowed for publish.
+{summary}
 
-### How to repair?
+{report}
+</description>
+</error>
+<error id="scan_failed">
+<title>Palette check failed</title>
+<description>
+## Palette check could not complete
 
-Please 'Clone' this palette at Scene level and 'Remove and Delete on Disk' the original palette manually.
+The palette check could not read the scene. Harmony returned the following
+error:
 
+`{error}`
+
+This usually means the palette script hit an unexpected scene state. Share
+this message with the pipeline team if it persists.
 </description>
 </error>
 </root>
