@@ -178,10 +178,13 @@ def main(*subprocess_args):
 
     # Sweep stale local caches before the workfile is unzipped.
     workfile = subprocess_args[-1]
-    cleanup_local_cache(
-        get_harmony_settings(),
-        workfile if Path(workfile).suffix == ".zip" else None,
-    )
+    try:
+        cleanup_local_cache(
+            get_harmony_settings(),
+            workfile if Path(workfile).suffix == ".zip" else None,
+        )
+    except Exception:
+        log.warning("Failed to clean up local Harmony caches", exc_info=True)
 
     launch(*subprocess_args)
 
