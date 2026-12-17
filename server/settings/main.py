@@ -1,6 +1,6 @@
 from ayon_server.settings import BaseSettingsModel, SettingsField
 
-from .cache_default import HarmonyCacheDefaultSettings
+from .cache import HarmonyCacheSettings
 from .creator_plugins import HarmonyCreatePlugins
 from .imageio import HarmonyImageIOModel
 from .load_plugins import HarmonyLoadPlugins
@@ -14,9 +14,9 @@ class HarmonySettings(BaseSettingsModel):
         default_factory=HarmonyImageIOModel,
         title="OCIO config"
     )
-    cache_default: HarmonyCacheDefaultSettings = SettingsField(
-        default_factory=HarmonyCacheDefaultSettings,
-        title="Cache conflict resolution",
+    cache_default: HarmonyCacheSettings = SettingsField(
+        default_factory=HarmonyCacheSettings,
+        title="Local cache",
     )
     load: HarmonyLoadPlugins = SettingsField(
         default_factory=HarmonyLoadPlugins,
@@ -97,6 +97,10 @@ DEFAULT_HARMONY_SETTING = {
     "cache_default": {
         "force_default": False,
         "cache_default_source": "server",
+        "cleanup": {
+            "enabled": True,
+            "delay_days": 30,
+        },
     },
     "load": {
         "override_name": "",
