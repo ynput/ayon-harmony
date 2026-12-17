@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import subprocess
@@ -7,7 +8,18 @@ import clique
 
 from ayon_core.pipeline.publish import PublishError, KnownPublishError
 
-import ayon_harmony.api as harmony
+
+def _render_inline_script(node_path: str, output_path: str) -> str:
+    """Build the Harmony pre-render script for one Write node."""
+    node_literal = json.dumps(node_path)
+    output_literal = json.dumps(output_path)
+    return (
+        "node.getNodes(['WRITE']).forEach(function(write_node){"
+        "node.setEnable(write_node, false);});"
+        f"node.setEnable({node_literal}, true);"
+        f"node.setTextAttr({node_literal}, 'DRAWING_NAME', 1, "
+        f"{output_literal});"
+    )
 
 
 class ExtractRender(pyblish.api.InstancePlugin):
@@ -40,13 +52,6 @@ class ExtractRender(pyblish.api.InstancePlugin):
 
         # Set output path to temp folder.
         path = tempfile.mkdtemp()
-        sig = harmony.signature()
-        func = """function %s(args)
-        {
-            node.setTextAttr(args[0], "DRAWING_NAME", 1, args[1]);
-        }
-        %s
-        """ % (sig, sig)
 
         node = instance.data["setMembers"][0]
         filename = instance.data["name"]
@@ -54,13 +59,7 @@ class ExtractRender(pyblish.api.InstancePlugin):
         #   number is separated from the name.
         if filename[-1].isdigit():
             filename += "_"
-        harmony.send(
-            {
-                "function": func,
-                "args": [node, f"{path}/{filename}"]
-            }
-        )
-        harmony.save_scene(zip_and_move=False)
+        inline_script = _render_inline_script(node, f"{path}/{filename}")
 
         # Execute rendering. Ignoring error cause Harmony returns error code
         # always.
@@ -68,6 +67,7 @@ class ExtractRender(pyblish.api.InstancePlugin):
         args = [
             application_path, "-batch",
             "-frames", str(frame_start), str(frame_end),
+            "-preRenderInlineScript", inline_script,
             scene_path
         ]
         self.log.info(f"running: {' '.join(args)}")
