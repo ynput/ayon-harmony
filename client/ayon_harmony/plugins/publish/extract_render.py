@@ -2,11 +2,18 @@ import json
 import os
 import tempfile
 import subprocess
+from pathlib import Path
 
 import pyblish.api
 import clique
 
-from ayon_core.pipeline.publish import PublishError, KnownPublishError
+from ayon_core.pipeline.publish import (
+    AYONPyblishPluginMixin,
+    KnownPublishError,
+    PublishError,
+    apply_plugin_settings_automatically,
+    get_plugin_settings,
+)
 
 
 def _render_inline_script(node_path: str, output_path: str) -> str:
@@ -22,7 +29,7 @@ def _render_inline_script(node_path: str, output_path: str) -> str:
     )
 
 
-class ExtractRender(pyblish.api.InstancePlugin):
+class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
     """Produce a flattened image file from instance.
     This plug-in only takes into account the nodes connected to the composite.
     """
@@ -33,15 +40,25 @@ class ExtractRender(pyblish.api.InstancePlugin):
     order = pyblish.api.ExtractorOrder - 0.45
     hosts = ["harmony"]
     families = ["render.local"]
+    settings_category = "harmony"
 
-    def process(self, instance):
+    render_chunk_size = 0
+
+    @classmethod
+    def apply_settings(cls, project_settings: dict) -> None:
+        plugin_settings = get_plugin_settings(
+            cls, project_settings, cls.log, "harmony"
+        )
+        apply_plugin_settings_automatically(cls, plugin_settings, cls.log)
+
+    def process(self, instance: pyblish.api.Instance) -> None:
         # Collect scene data.
         application_path = instance.context.data.get("applicationPath")
         scene_path = instance.context.data.get("scenePath")
         frame_rate = instance.context.data.get("frameRate")
         # real value from timeline
-        frame_start = instance.context.data.get("frameStartHandle")
-        frame_end = instance.context.data.get("frameEndHandle")
+        frame_start = int(instance.context.data["frameStartHandle"])
+        frame_end = int(instance.context.data["frameEndHandle"])
         audio_path = instance.context.data.get("audioPath")
 
         if audio_path and os.path.exists(audio_path):
@@ -52,6 +69,8 @@ class ExtractRender(pyblish.api.InstancePlugin):
 
         # Set output path to temp folder.
         path = tempfile.mkdtemp()
+        metadata_dir = Path(path) / "render_metadata"
+        metadata_dir.mkdir()
 
         node = instance.data["setMembers"][0]
         filename = instance.data["name"]
@@ -61,29 +80,34 @@ class ExtractRender(pyblish.api.InstancePlugin):
             filename += "_"
         inline_script = _render_inline_script(node, f"{path}/{filename}")
 
-        # Execute rendering. Ignoring error cause Harmony returns error code
-        # always.
-
-        args = [
-            application_path, "-batch",
-            "-frames", str(frame_start), str(frame_end),
-            "-preRenderInlineScript", inline_script,
-            scene_path
-        ]
-        self.log.info(f"running: {' '.join(args)}")
-        proc = subprocess.Popen(
-            args,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.PIPE
+        chunk_size = self.render_chunk_size
+        chunks = (
+            [
+                (start, min(start + chunk_size - 1, frame_end))
+                for start in range(frame_start, frame_end + 1, chunk_size)
+            ]
+            if chunk_size > 0
+            else [(frame_start, frame_end)]
         )
-        stdout, _stderr = proc.communicate()
-        self.log.info("Click on the line below to see more details.")
-        self.log.info(stdout.decode("utf-8"))
+        for chunk_index, (chunk_start, chunk_end) in enumerate(chunks):
+            self.log.info(f"Rendering chunk {chunk_start}-{chunk_end}")
+            render_output = self._render(
+                application_path,
+                scene_path,
+                chunk_start,
+                chunk_end,
+                inline_script,
+            )
+            chunk_log = metadata_dir / f"render_chunk_{chunk_index:03d}.log"
+            chunk_log.write_text(render_output, encoding="utf-8")
 
         # Collect rendered files.
         self.log.debug(f"collecting from: {path}")
-        files = os.listdir(path)
+        files = [
+            file.name
+            for file in Path(path).iterdir()
+            if file.is_file() and file.name.startswith(filename)
+        ]
         if not files:
             raise PublishError(
                 "No rendered files found, render failed."
@@ -151,3 +175,35 @@ class ExtractRender(pyblish.api.InstancePlugin):
         instance.data["fps"] = frame_rate
 
         self.log.info(f"Extracted {instance} to {path}")
+
+    def _render(
+        self,
+        application_path: str,
+        scene_path: str,
+        first: int,
+        last: int,
+        inline_script: str,
+    ) -> str:
+        """Run Harmony batch for one range and return its output."""
+        args = [
+            application_path,
+            "-batch",
+            "-frames",
+            str(first),
+            str(last),
+            "-preRenderInlineScript",
+            inline_script,
+            scene_path,
+        ]
+        self.log.info(f"running: {' '.join(args)}")
+        with subprocess.Popen(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        ) as proc:
+            output = []
+            for line in proc.stdout:
+                text = line.decode("utf-8", errors="replace").rstrip()
+                output.append(text)
+                self.log.info(text)
+        return "\n".join(output)
