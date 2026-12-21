@@ -137,14 +137,6 @@ class ExtractRenderModel(BaseSettingsModel):
         ),
         ge=0,
     )
-    render_retry_budget: int = SettingsField(
-        1800,
-        title="Render retry budget (seconds)",
-        description=(
-            "Maximum time spent retrying a chunk. 0 disables the budget."
-        ),
-        ge=0,
-    )
 
 
 class HarmonyPublishPlugins(BaseSettingsModel):

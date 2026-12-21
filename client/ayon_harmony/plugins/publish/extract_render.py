@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-import time
 import subprocess
 from itertools import groupby
 from pathlib import Path
@@ -48,7 +47,6 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
 
     render_chunk_size = 0
     render_retry_count = 1
-    render_retry_budget = 1800
 
     @classmethod
     def apply_settings(cls, project_settings: dict) -> None:
@@ -65,7 +63,10 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
         # real value from timeline
         frame_start = int(instance.context.data["frameStartHandle"])
         frame_end = int(instance.context.data["frameEndHandle"])
-        expected_frames = set(range(frame_start, frame_end + 1))
+        if frame_start > frame_end:
+            raise KnownPublishError(
+                f"Invalid render range: {frame_start}-{frame_end}."
+            )
         audio_path = instance.context.data.get("audioPath")
 
         if audio_path and os.path.exists(audio_path):
@@ -99,14 +100,6 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
         for chunk_index, (chunk_start, chunk_end) in enumerate(chunks):
             chunk_expected_frames = set(range(chunk_start, chunk_end + 1))
             pending_ranges = [(chunk_start, chunk_end)]
-            retry_deadline = (
-                time.monotonic() + self.render_retry_budget
-                if self.render_retry_budget > 0
-                else None
-            )
-            chunk_missing_frames = set()
-            chunk_zero_byte_frames = set()
-            collection = None
 
             for attempt in range(self.render_retry_count + 1):
                 self.log.info(
@@ -130,15 +123,13 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
                     chunk_log.write_text(render_output, encoding="utf-8")
 
                 try:
-                    (
-                        collection,
-                        chunk_missing_frames,
-                        chunk_zero_byte_frames,
-                    ) = self._collect_render(
-                        Path(path),
-                        [file.name for file in Path(path).iterdir()],
-                        chunk_expected_frames,
-                        filename,
+                    collection, missing_frames, zero_byte_frames = (
+                        self._collect_render(
+                            Path(path),
+                            [file.name for file in Path(path).iterdir()],
+                            chunk_expected_frames,
+                            filename,
+                        )
                     )
                 except PublishError as exc:
                     if attempt == self.render_retry_count:
@@ -152,32 +143,28 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
                     pending_ranges = [(chunk_start, chunk_end)]
                     continue
 
-                if not chunk_missing_frames and not chunk_zero_byte_frames:
+                if not missing_frames and not zero_byte_frames:
                     break
 
-                if attempt == self.render_retry_count or (
-                    retry_deadline is not None
-                    and time.monotonic() > retry_deadline
-                ):
-                    chunk_missing = ", ".join(
+                if attempt == self.render_retry_count:
+                    missing = ", ".join(
                         str(first) if first == last else f"{first}-{last}"
                         for first, last in self._frame_ranges(
-                            chunk_missing_frames
+                            missing_frames
                         )
                     ) or "none"
-                    chunk_zero_byte = ", ".join(
+                    zero_byte = ", ".join(
                         str(first) if first == last else f"{first}-{last}"
                         for first, last in self._frame_ranges(
-                            chunk_zero_byte_frames
+                            zero_byte_frames
                         )
                     ) or "none"
                     raise KnownPublishError(
                         f"{filename}: chunk {chunk_start}-{chunk_end} missing "
-                        f"frames {chunk_missing}; zero-byte frames "
-                        f"{chunk_zero_byte}."
+                        f"frames {missing}; zero-byte frames {zero_byte}."
                     )
 
-                for index in chunk_zero_byte_frames:
+                for index in zero_byte_frames:
                     frame_path = (
                         Path(path)
                         / f"{collection.head}{index:0{collection.padding}d}"
@@ -185,45 +172,12 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
                     )
                     frame_path.unlink()
                 pending_ranges = self._frame_ranges(
-                    chunk_missing_frames | chunk_zero_byte_frames
+                    missing_frames | zero_byte_frames
                 )
-                chunk_missing = ", ".join(
-                    str(first) if first == last else f"{first}-{last}"
-                    for first, last in self._frame_ranges(
-                        chunk_missing_frames
-                    )
-                ) or "none"
-                chunk_zero_byte = ", ".join(
-                    str(first) if first == last else f"{first}-{last}"
-                    for first, last in self._frame_ranges(
-                        chunk_zero_byte_frames
-                    )
-                ) or "none"
                 self.log.warning(
-                    f"{filename}: chunk {chunk_start}-{chunk_end} missing "
-                    f"frames {chunk_missing}; zero-byte frames "
-                    f"{chunk_zero_byte}. Retrying."
+                    f"{filename}: chunk {chunk_start}-{chunk_end} "
+                    "incomplete. Retrying missing ranges."
                 )
-
-        collection, missing_frames, zero_byte_frames = self._collect_render(
-            Path(path),
-            [file.name for file in Path(path).iterdir()],
-            expected_frames,
-            filename,
-        )
-        if missing_frames or zero_byte_frames:
-            missing = ", ".join(
-                str(first) if first == last else f"{first}-{last}"
-                for first, last in self._frame_ranges(missing_frames)
-            ) or "none"
-            zero_byte = ", ".join(
-                str(first) if first == last else f"{first}-{last}"
-                for first, last in self._frame_ranges(zero_byte_frames)
-            ) or "none"
-            raise KnownPublishError(
-                f"{filename}: missing frames {missing}; "
-                f"zero-byte frames {zero_byte}."
-            )
 
         thumbnail_source = next(
             str(Path(path) / collection_filename)

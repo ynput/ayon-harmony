@@ -148,7 +148,6 @@ DEFAULT_HARMONY_SETTING = {
         "ExtractRender": {
             "render_chunk_size": 0,
             "render_retry_count": 1,
-            "render_retry_budget": 1800,
         },
         "ExtractConvertToEXR": {
             "enabled": False,
