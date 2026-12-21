@@ -12,7 +12,6 @@ import clique
 
 from ayon_core.pipeline.publish import (
     AYONPyblishPluginMixin,
-    KnownPublishError,
     PublishError,
     PublishXmlValidationError,
     apply_plugin_settings_automatically,
@@ -65,7 +64,7 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
         frame_start = int(instance.context.data["frameStartHandle"])
         frame_end = int(instance.context.data["frameEndHandle"])
         if frame_start > frame_end:
-            raise KnownPublishError(
+            raise PublishError(
                 f"Invalid render range: {frame_start}-{frame_end}."
             )
         audio_path = instance.context.data.get("audioPath")
@@ -134,7 +133,7 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
                     )
                 except PublishError as exc:
                     if attempt == self.render_retry_count:
-                        raise KnownPublishError(
+                        raise PublishError(
                             f"{filename}: chunk {chunk_start}-{chunk_end} "
                             "produced no files."
                         ) from exc
@@ -278,7 +277,7 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
             raise PublishError(f"No rendered files found for {prefix}.")
         collections, remainder = clique.assemble(files, minimum_items=1)
         if remainder:
-            raise KnownPublishError(
+            raise PublishError(
                 f"There should not be a remainder for {path}: {remainder}"
             )
 
