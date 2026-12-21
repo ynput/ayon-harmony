@@ -63,10 +63,6 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
         # real value from timeline
         frame_start = int(instance.context.data["frameStartHandle"])
         frame_end = int(instance.context.data["frameEndHandle"])
-        if frame_start > frame_end:
-            raise PublishError(
-                f"Invalid render range: {frame_start}-{frame_end}."
-            )
         audio_path = instance.context.data.get("audioPath")
 
         if audio_path and os.path.exists(audio_path):
