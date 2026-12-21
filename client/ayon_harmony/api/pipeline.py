@@ -41,6 +41,7 @@ from .lib import (
     get_invalid_scene_settings,
     get_scene_data,
     is_temp_workfile,
+    open_empty_workfile,
     set_scene_data,
 )
 from .workio import (
@@ -63,6 +64,7 @@ INVENTORY_PATH = os.path.join(PLUGINS_DIR, "inventory")
 
 class HarmonyHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
     name = "harmony"
+    supports_new_workfile = True
 
     _context_key = "AYON_context"
 
@@ -87,6 +89,9 @@ class HarmonyHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
 
     def save_workfile(self, filepath=None):
         return save_file(filepath)
+
+    def create_new_workfile(self, new_workfile_context):
+        open_empty_workfile()
 
     def get_current_workfile(self):
         return current_file()
