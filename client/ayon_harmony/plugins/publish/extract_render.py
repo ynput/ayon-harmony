@@ -14,6 +14,7 @@ from ayon_core.pipeline.publish import (
     AYONPyblishPluginMixin,
     KnownPublishError,
     PublishError,
+    PublishXmlValidationError,
     apply_plugin_settings_automatically,
     get_plugin_settings,
 )
@@ -147,21 +148,38 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
                     break
 
                 if attempt == self.render_retry_count:
-                    missing = ", ".join(
-                        str(first) if first == last else f"{first}-{last}"
-                        for first, last in self._frame_ranges(
-                            missing_frames
+                    issues = []
+                    if missing_frames:
+                        missing = ", ".join(
+                            str(first) if first == last else f"{first}-{last}"
+                            for first, last in self._frame_ranges(
+                                missing_frames
+                            )
                         )
-                    ) or "none"
-                    zero_byte = ", ".join(
-                        str(first) if first == last else f"{first}-{last}"
-                        for first, last in self._frame_ranges(
-                            zero_byte_frames
+                        issues.append(f"- Missing frames: {missing}")
+                    if zero_byte_frames:
+                        zero_byte = ", ".join(
+                            str(first) if first == last else f"{first}-{last}"
+                            for first, last in self._frame_ranges(
+                                zero_byte_frames
+                            )
                         )
-                    ) or "none"
-                    raise KnownPublishError(
-                        f"{filename}: chunk {chunk_start}-{chunk_end} missing "
-                        f"frames {missing}; zero-byte frames {zero_byte}."
+                        issues.append(f"- Zero-byte frames: {zero_byte}")
+                    raise PublishXmlValidationError(
+                        self,
+                        f"{filename}: chunk {chunk_start}-{chunk_end} "
+                        f"incomplete after {attempt + 1} attempts.",
+                        key="incomplete",
+                        formatting_data={
+                            "instance_name": filename,
+                            "node": node,
+                            "scene_path": scene_path,
+                            "chunk_start": chunk_start,
+                            "chunk_end": chunk_end,
+                            "attempts": attempt + 1,
+                            "issues": "\n".join(issues),
+                            "log_dir": str(metadata_dir),
+                        },
                     )
 
                 for index in zero_byte_frames:
