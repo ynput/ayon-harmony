@@ -129,6 +129,14 @@ class ExtractRenderModel(BaseSettingsModel):
         ),
         ge=0,
     )
+    render_retry_count: int = SettingsField(
+        1,
+        title="Render retry count",
+        description=(
+            "Number of retries for missing or zero-byte frames per chunk."
+        ),
+        ge=0,
+    )
 
 
 class HarmonyPublishPlugins(BaseSettingsModel):
