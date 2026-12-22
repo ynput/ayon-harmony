@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Create render node."""
 from ayon_core.lib import MaterialSymbolsIcon
+from ayon_core.pipeline import CreatorError
 
 import ayon_harmony.api as harmony
 from ayon_harmony.api.plugin import HarmonyRenderCreator
@@ -24,5 +25,6 @@ class CreateRender(HarmonyRenderCreator):
         harmony.send(
             {
                 "function": f"AyonHarmony.Creators.{self_name}.create",
-                "args": [node, path]
-            })
+                "args": [node, path],
+            }
+        )

@@ -268,21 +268,15 @@ AyonHarmonyAPI.getNodesNamesByType = function(nodeType) {
 AyonHarmonyAPI.createNodeContainer = function(args) {
     var nodeName = args[0];
     var nodeType = args[1];
-    var useSelection = args[2];
+    var autoConnect = args[2];
+    var compositeNodePath = args[3];
 
     var resultNode = node.add('Top', nodeName, nodeType, 0, 0, 0);
 
-    if (useSelection) {
-        var selectedNodes = selection.selectedNodes();
+    if (autoConnect) {
         var compositeNodes = [];
-        for (var i = 0; i < selectedNodes.length; i++) {
-            var selectedNodeName = selectedNodes[i];
-            var selectedNode = node.type(selectedNodeName);
-
-            // Check if the node is a composite node
-            if (node.type(selectedNodeName) === "COMPOSITE") { // Make sure to use the correct method to check type
-                compositeNodes.push(selectedNodeName);
-            }
+        if (compositeNodePath) {
+            compositeNodes.push(compositeNodePath);
         }
 
         if (compositeNodes.length > 0){
@@ -305,3 +299,44 @@ AyonHarmonyAPI.createNodeContainer = function(args) {
 AyonHarmonyAPI.deleteNode = function(_node) {
     node.deleteNode(_node, true, true);
 };
+
+
+/**
+ * Get selected nodes.
+ * Find selected nodes of the correct type.
+ *
+ * Return selected nodes.
+ * @function
+ * @param {string} [nodeType] Node type.
+ * @return {string[]} Selected nodes.
+ */
+AyonHarmonyAPI.getSelectedNodesByType = function(nodeType) {
+    var selectedNodes = selection.selectedNodes();
+    var result = [];
+
+    for (var i = 0; i < selectedNodes.length; i++) {
+        var selectedNode = selectedNodes[i];
+
+        if (node.type(selectedNode) === nodeType) {
+            result.push(selectedNode);
+        }
+    }
+
+    return result;
+};
+
+
+/**
+ * Rename node.
+ *
+ * @function
+ * @param {string} [node] Node name.
+ * @param {string [newName]} New name for the node.
+ * @return {bool} True if succesful.
+ */
+AyonHarmonyAPI.renameNode = function(args) {
+    var nodeName = args[0];
+    var newName = args[1];
+
+    return node.rename(nodeName, newName);
+}
