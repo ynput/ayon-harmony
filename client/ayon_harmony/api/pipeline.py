@@ -291,6 +291,8 @@ def application_launch(event):
     # fills AYON_HARMONY_JS
     ayon_harmony_path = Path(__file__).parent.parent / "js" / "AyonHarmony.js"
     ayon_harmony_js = ayon_harmony_path.read_text()
+    palette_path = Path(__file__).parent.parent / "js" / "Palette.js"
+    palette_js = palette_path.read_text()
 
     # go through js/creators, loaders and publish folders and load all scripts
     script = ""
@@ -301,6 +303,7 @@ def application_launch(event):
 
     # send scripts to Harmony
     harmony.send({"script": ayon_harmony_js})
+    harmony.send({"script": palette_js})
     harmony.send({"script": script})
     inject_ayon_js()
 

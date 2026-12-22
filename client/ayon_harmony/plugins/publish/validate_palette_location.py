@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """Validate the palette dependencies stored in the Harmony scene.
 
-The scene is inspected by ``AyonHarmony.getPaletteDependencies`` (read-only
-JavaScript), which returns palette facts and drawing color issues. Python
-checks dependency paths and builds the artist-facing report.
+The scene is inspected by ``Palette.getDependencies`` (read-only JavaScript),
+which returns palette facts and drawing color issues. Python checks dependency
+paths and builds the artist-facing report.
 """
 
 from pathlib import Path
@@ -442,7 +442,7 @@ class ValidatePaletteLocation(
 
         reply = harmony.send(
             {
-                "function": "AyonHarmony.getPaletteDependencies",
+                "function": "Palette.getDependencies",
                 "args": [],
             }
         )
