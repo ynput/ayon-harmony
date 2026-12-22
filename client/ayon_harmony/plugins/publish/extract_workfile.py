@@ -28,7 +28,7 @@ class ExtractWorkfile(publish.Extractor):
             filepath = fr"\\?\{filepath}"
         self.log.info(f"Copying to {filepath}")
         shutil.copytree(
-            src, filepath, ignore=shutil.ignore_patterns("frames*")
+            src, filepath, ignore=shutil.ignore_patterns("frames*", "render")
         )
 
         # Prep representation.
