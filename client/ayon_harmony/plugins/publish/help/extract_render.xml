@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<root>
+<error id="incomplete">
+<title>Harmony render incomplete</title>
+<description>
+## Harmony render incomplete
+
+Chunk `{chunk_start}-{chunk_end}` could not be completed after `{attempts}` attempts.
+
+{issues}
+
+Retry the render or check the Harmony logs.
+</description>
+<detail>
+### Render details
+- Instance: `{instance_name}`
+- Write node: `{node}`
+- Scene: `{scene_path}`
+- Chunk: `{chunk_start}-{chunk_end}`
+- Attempts: `{attempts}`
+- Logs: `{log_dir}`
+</detail>
+</error>
+</root>
