@@ -7,11 +7,14 @@ paths and builds the artist-facing report.
 """
 
 from pathlib import Path
+from typing import Union
 
 import pyblish.api
 
 import ayon_harmony.api as harmony
 from ayon_core.pipeline import (
+    AVALON_CONTAINER_ID,
+    AYON_CONTAINER_ID,
     OptionalPyblishPluginMixin,
     PublishXmlValidationError,
 )
@@ -32,7 +35,7 @@ def _category(code: str) -> str:
     return code.split(".", 1)[0]
 
 
-def _display_path(raw: str, project: Path) -> str:
+def _display_path(raw: Union[str, Path], project: Path) -> str:
     """Return a project-relative path when possible, absolute otherwise."""
     path = _resolve_path(raw, project)
     try:
@@ -41,7 +44,7 @@ def _display_path(raw: str, project: Path) -> str:
         return path.as_posix()
 
 
-def _resolve_path(raw: str, project: Path) -> Path:
+def _resolve_path(raw: Union[str, Path], project: Path) -> Path:
     """Resolve a palette or texture reference against the scene folder."""
     path = Path(str(raw).replace("\\", "/"))
     if not path.is_absolute():
@@ -49,13 +52,29 @@ def _resolve_path(raw: str, project: Path) -> Path:
     return path.resolve()
 
 
+def _ayon_palette_paths(scene_data: dict, project: Path) -> set[Path]:
+    """Return palette paths managed by AYON containers."""
+    paths = set()
+    container_ids = {AYON_CONTAINER_ID, AVALON_CONTAINER_ID}
+    for key, data in (scene_data or {}).items():
+        if not data or data.get("id") not in container_ids:
+            continue
+        for raw in [key, *(data.get("nodes") or [])]:
+            if raw and str(raw).lower().endswith(".plt"):
+                paths.add(_resolve_path(raw, project))
+    return paths
+
+
 def _check_path(
-    raw: str,
+    raw: Union[str, Path],
     project: Path,
+    ayon_palette_paths: set[Path],
     details: dict,
 ) -> list[dict]:
     """Return dependency issues for one palette or texture reference."""
     path = _resolve_path(raw, project)
+    if path in ayon_palette_paths:
+        return []
     if not (path == project or project in path.parents):
         return [
             {
@@ -85,6 +104,7 @@ def _check_path(
 def _palette_issues(
     palette: dict,
     project: Path,
+    ayon_palette_paths: set[Path],
 ) -> list[dict]:
     """Return issues for a single compact palette record."""
     path = Path(palette["path"])
@@ -93,7 +113,7 @@ def _palette_issues(
         "paletteId": palette["id"],
         "storage": palette["storage"],
     }
-    issues = _check_path(palette["path"], project, details)
+    issues = _check_path(path, project, ayon_palette_paths, details)
     if not palette["loaded"]:
         issues.append(
             {
@@ -145,6 +165,7 @@ def _palette_issues(
 def _override_issues(
     override: dict,
     project: Path,
+    ayon_palette_paths: set[Path],
 ) -> list[dict]:
     """Return issues for the palette and texture paths of one override."""
     node = override["node"]
@@ -154,6 +175,7 @@ def _override_issues(
             _check_path(
                 raw,
                 project,
+                ayon_palette_paths,
                 {"node": node, "reference": "palette"},
             )
         )
@@ -176,6 +198,7 @@ def _override_issues(
             _check_path(
                 raw,
                 project,
+                ayon_palette_paths,
                 {"node": node, "reference": "texture"},
             )
         )
@@ -461,6 +484,9 @@ class ValidatePaletteLocation(
             )
 
         project = Path(reports["project"]).resolve()
+        ayon_palette_paths = _ayon_palette_paths(
+            harmony.get_scene_data() or {}, project
+        )
         palettes = reports.get("palettes", [])
         drawing_records = reports.get("drawingIssues", [])
         overrides = reports.get("overrides", [])
@@ -468,7 +494,9 @@ class ValidatePaletteLocation(
 
         issues = []
         for palette in palettes:
-            issues.extend(_palette_issues(palette, project))
+            issues.extend(
+                _palette_issues(palette, project, ayon_palette_paths)
+            )
 
         for record in drawing_records:
             code = record["code"]
@@ -490,7 +518,9 @@ class ValidatePaletteLocation(
             issues.append(issue)
 
         for override in overrides:
-            issues.extend(_override_issues(override, project))
+            issues.extend(
+                _override_issues(override, project, ayon_palette_paths)
+            )
 
         stats = {
             "elements": facts_stats.get("elements", 0),
