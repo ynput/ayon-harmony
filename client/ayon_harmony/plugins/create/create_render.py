@@ -24,5 +24,6 @@ class CreateRender(HarmonyRenderCreator):
         harmony.send(
             {
                 "function": f"AyonHarmony.Creators.{self_name}.create",
-                "args": [node, path]
-            })
+                "args": [node, path],
+            }
+        )

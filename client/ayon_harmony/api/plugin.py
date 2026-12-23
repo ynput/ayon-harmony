@@ -237,7 +237,25 @@ class HarmonyRenderCreator(HarmonyCreator):
                 msg = f"Instance with name \"{name}\" already exists."
                 raise CreatorError(msg)
 
+        node = None
         use_selection = pre_create_data.get("use_selection", False)
+        if use_selection:
+            selected_write_nodes = harmony.send(
+                {
+                    "function": "AyonHarmonyAPI.getSelectedNodesByType",
+                    "args": self.node_type,
+                }
+            )["result"]
+            if selected_write_nodes:
+                harmony.send(
+                    {
+                        "function": "AyonHarmonyAPI.renameNode",
+                        "args": [selected_write_nodes[0], name],
+                    }
+                )
+                node = selected_write_nodes[0]
+
+        composite_node_path = ""
         if self.auto_connect:
             existing_comp_names = harmony.send(
                 {
@@ -257,22 +275,21 @@ class HarmonyRenderCreator(HarmonyCreator):
             elif len(matching_nodes) <= 0:
                 raise CreatorError("No matching composition "
                                    "node found")
-            node_name = f"/Top/{matching_nodes[0]}"
+            composite_node_path = f"/Top/{matching_nodes[0]}"
 
-            use_selection = True
-            harmony.send(
+        if not node:
+            node = harmony.send(
                 {
-                    "function": "AyonHarmonyAPI.selectNodes",
-                    "args": [node_name]
+                    "function": "AyonHarmonyAPI.createNodeContainer",
+                    "args": [
+                        name,
+                        self.node_type,
+                        self.auto_connect,
+                        composite_node_path,
+                    ],
                 }
-            )
+            )["result"]
 
-        node = harmony.send(
-            {
-                "function": "AyonHarmonyAPI.createNodeContainer",
-                "args": [name, self.node_type, use_selection]
-            }
-        )["result"]
         self.setup_node(node)
 
         instance_data["creator_attributes"] = {
