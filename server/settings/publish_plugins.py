@@ -137,6 +137,15 @@ class ExtractRenderModel(BaseSettingsModel):
         ),
         ge=0,
     )
+    render_max_workers: int = SettingsField(
+        1,
+        title="Render max workers",
+        description=(
+            "Maximum number of Harmony chunk processes to run in parallel. "
+            "1 is sequential."
+        ),
+        ge=1,
+    )
 
 
 class HarmonyPublishPlugins(BaseSettingsModel):

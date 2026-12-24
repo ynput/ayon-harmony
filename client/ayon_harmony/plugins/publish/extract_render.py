@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import subprocess
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from itertools import groupby
 from pathlib import Path
 
@@ -47,6 +48,7 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
 
     render_chunk_size = 0
     render_retry_count = 1
+    render_max_workers = 1
 
     @classmethod
     def apply_settings(cls, project_settings: dict) -> None:
@@ -63,10 +65,7 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
         # real value from timeline
         frame_start = int(instance.context.data["frameStartHandle"])
         frame_end = int(instance.context.data["frameEndHandle"])
-        if frame_start > frame_end:
-            raise PublishError(
-                f"Invalid render range: {frame_start}-{frame_end}."
-            )
+        expected_frames = set(range(frame_start, frame_end + 1))
         audio_path = instance.context.data.get("audioPath")
 
         if audio_path and os.path.exists(audio_path):
@@ -97,104 +96,36 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
             if chunk_size > 0
             else [(frame_start, frame_end)]
         )
-        for chunk_index, (chunk_start, chunk_end) in enumerate(chunks):
-            chunk_expected_frames = set(range(chunk_start, chunk_end + 1))
-            pending_ranges = [(chunk_start, chunk_end)]
-
-            for attempt in range(self.render_retry_count + 1):
-                self.log.info(
-                    f"Rendering chunk {chunk_start}-{chunk_end} "
-                    f"(attempt {attempt + 1}/{self.render_retry_count + 1})"
+        max_workers = max(1, min(self.render_max_workers, len(chunks)))
+        executor = ThreadPoolExecutor(max_workers=max_workers)
+        try:
+            futures = [
+                executor.submit(
+                    self._render_chunk,
+                    chunk_index,
+                    chunk_start,
+                    chunk_end,
+                    application_path,
+                    scene_path,
+                    inline_script,
+                    metadata_dir,
+                    path,
+                    filename,
+                    node,
                 )
-                for range_index, (retry_start, retry_end) in enumerate(
-                    pending_ranges
-                ):
-                    render_output = self._render(
-                        application_path,
-                        scene_path,
-                        retry_start,
-                        retry_end,
-                        inline_script,
-                    )
-                    chunk_log = metadata_dir / (
-                        f"render_chunk_{chunk_index:03d}"
-                        f"_attempt_{attempt:02d}_{range_index:02d}.log"
-                    )
-                    chunk_log.write_text(render_output, encoding="utf-8")
+                for chunk_index, (chunk_start, chunk_end) in enumerate(chunks)
+            ]
+            for future in as_completed(futures):
+                future.result()
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
 
-                try:
-                    collection, missing_frames, zero_byte_frames = (
-                        self._collect_render(
-                            Path(path),
-                            [file.name for file in Path(path).iterdir()],
-                            chunk_expected_frames,
-                            filename,
-                        )
-                    )
-                except PublishError as exc:
-                    if attempt == self.render_retry_count:
-                        raise PublishError(
-                            f"{filename}: chunk {chunk_start}-{chunk_end} "
-                            "produced no files."
-                        ) from exc
-                    self.log.warning(
-                        f"{exc} Retrying chunk {chunk_start}-{chunk_end}."
-                    )
-                    pending_ranges = [(chunk_start, chunk_end)]
-                    continue
-
-                if not missing_frames and not zero_byte_frames:
-                    break
-
-                if attempt == self.render_retry_count:
-                    issues = []
-                    if missing_frames:
-                        missing = ", ".join(
-                            str(first) if first == last else f"{first}-{last}"
-                            for first, last in self._frame_ranges(
-                                missing_frames
-                            )
-                        )
-                        issues.append(f"- Missing frames: {missing}")
-                    if zero_byte_frames:
-                        zero_byte = ", ".join(
-                            str(first) if first == last else f"{first}-{last}"
-                            for first, last in self._frame_ranges(
-                                zero_byte_frames
-                            )
-                        )
-                        issues.append(f"- Zero-byte frames: {zero_byte}")
-                    raise PublishXmlValidationError(
-                        self,
-                        f"{filename}: chunk {chunk_start}-{chunk_end} "
-                        f"incomplete after {attempt + 1} attempts.",
-                        key="incomplete",
-                        formatting_data={
-                            "instance_name": filename,
-                            "node": node,
-                            "scene_path": scene_path,
-                            "chunk_start": chunk_start,
-                            "chunk_end": chunk_end,
-                            "attempts": attempt + 1,
-                            "issues": "\n".join(issues),
-                            "log_dir": str(metadata_dir),
-                        },
-                    )
-
-                for index in zero_byte_frames:
-                    frame_path = (
-                        Path(path)
-                        / f"{collection.head}{index:0{collection.padding}d}"
-                        f"{collection.tail}"
-                    )
-                    frame_path.unlink()
-                pending_ranges = self._frame_ranges(
-                    missing_frames | zero_byte_frames
-                )
-                self.log.warning(
-                    f"{filename}: chunk {chunk_start}-{chunk_end} "
-                    "incomplete. Retrying missing ranges."
-                )
+        collection, _, _ = self._collect_render(
+            Path(path),
+            [file.name for file in Path(path).iterdir()],
+            expected_frames,
+            filename,
+        )
 
         thumbnail_source = next(
             str(Path(path) / collection_filename)
@@ -259,6 +190,118 @@ class ExtractRender(pyblish.api.InstancePlugin, AYONPyblishPluginMixin):
                 output.append(text)
                 self.log.info(text)
         return "\n".join(output)
+
+    def _render_chunk(
+        self,
+        chunk_index: int,
+        chunk_start: int,
+        chunk_end: int,
+        application_path: str,
+        scene_path: str,
+        inline_script: str,
+        metadata_dir: Path,
+        path: str,
+        filename: str,
+        node: str,
+    ) -> None:
+        """Render and validate one chunk."""
+        chunk_expected_frames = set(range(chunk_start, chunk_end + 1))
+        pending_ranges = [(chunk_start, chunk_end)]
+
+        for attempt in range(self.render_retry_count + 1):
+            self.log.info(
+                f"Rendering chunk {chunk_start}-{chunk_end} "
+                f"(attempt {attempt + 1}/{self.render_retry_count + 1})"
+            )
+            for range_index, (retry_start, retry_end) in enumerate(
+                pending_ranges
+            ):
+                render_output = self._render(
+                    application_path,
+                    scene_path,
+                    retry_start,
+                    retry_end,
+                    inline_script,
+                )
+                chunk_log = metadata_dir / (
+                    f"render_chunk_{chunk_index:03d}"
+                    f"_attempt_{attempt:02d}_{range_index:02d}.log"
+                )
+                chunk_log.write_text(render_output, encoding="utf-8")
+
+            try:
+                collection, missing_frames, zero_byte_frames = (
+                    self._collect_render(
+                        Path(path),
+                        [file.name for file in Path(path).iterdir()],
+                        chunk_expected_frames,
+                        filename,
+                    )
+                )
+            except PublishError as exc:
+                if attempt == self.render_retry_count:
+                    raise PublishError(
+                        f"{filename}: chunk {chunk_start}-{chunk_end} "
+                        "produced no files."
+                    ) from exc
+                self.log.warning(
+                    f"{exc} Retrying chunk {chunk_start}-{chunk_end}."
+                )
+                pending_ranges = [(chunk_start, chunk_end)]
+                continue
+
+            if not missing_frames and not zero_byte_frames:
+                break
+
+            if attempt == self.render_retry_count:
+                issues = []
+                if missing_frames:
+                    missing = ", ".join(
+                        str(first) if first == last else f"{first}-{last}"
+                        for first, last in self._frame_ranges(
+                            missing_frames
+                        )
+                    )
+                    issues.append(f"- Missing frames: {missing}")
+                if zero_byte_frames:
+                    zero_byte = ", ".join(
+                        str(first) if first == last else f"{first}-{last}"
+                        for first, last in self._frame_ranges(
+                            zero_byte_frames
+                        )
+                    )
+                    issues.append(f"- Zero-byte frames: {zero_byte}")
+                raise PublishXmlValidationError(
+                    self,
+                    f"{filename}: chunk {chunk_start}-{chunk_end} "
+                    f"incomplete after {attempt + 1} attempts.",
+                    key="incomplete",
+                    formatting_data={
+                        "instance_name": filename,
+                        "node": node,
+                        "scene_path": scene_path,
+                        "chunk_start": chunk_start,
+                        "chunk_end": chunk_end,
+                        "attempts": attempt + 1,
+                        "issues": "\n".join(issues),
+                        "log_dir": str(metadata_dir),
+                    },
+                )
+
+            for index in zero_byte_frames:
+                frame_path = (
+                    Path(path)
+                    / f"{collection.head}{index:0{collection.padding}d}"
+                    f"{collection.tail}"
+                )
+                frame_path.unlink()
+            pending_ranges = self._frame_ranges(
+                missing_frames | zero_byte_frames
+            )
+            self.log.warning(
+                f"{filename}: chunk {chunk_start}-{chunk_end} "
+                "incomplete. Retrying missing ranges."
+            )
 
     def _collect_render(
         self,
